@@ -45,11 +45,11 @@ tests/                     tests pytest (nettoyage, indicateurs, simulation, cha
 | 1. Tableau de bord | Opérationnelle |
 | 2. Carte des départements | Opérationnelle (prix médian ou écart national, département mis en évidence, tableau triable, stations du département) |
 | 3. Analyse des prix | Opérationnelle (boîtes, histogramme, autoroute vs route, extrêmes, nuage stations × prix, dispersion) |
-| 4. Évolution historique | **En attente** : `prix.csv` est un instantané (1 prix par station et carburant) |
-| 5. Communes modestes | **En attente** des données INSEE Filosofi |
-| 6. Mobilité et analyse croisée | **En attente** des données INSEE Filosofi + RP |
+| 4. Évolution historique | Conditionnelle — active avec `dataset/historique/prix_historique.csv` (panel échantillonné) |
+| 5. Communes modestes | Conditionnelle — active avec `dataset/insee/communes_revenus.csv` |
+| 6. Mobilité et analyse croisée | Conditionnelle — active avec les fichiers INSEE revenus et mobilité |
 | 7. Fuel Shock Simulator 2027 | Opérationnel ; l'exposition des communes s'active avec les données INSEE |
-| 8. Decision Lab | Indicateurs, qualité, méthodologie et téléchargements opérationnels ; ciblage exploratoire en attente des données INSEE |
+| 8. Decision Lab | Indicateurs, qualité, méthodologie et téléchargements opérationnels ; ciblage exploratoire activé par les fichiers INSEE |
 
 Les vues en attente s'activent **automatiquement** dès que les fichiers ci-dessous sont déposés.
 Aucune donnée n'est inventée en leur absence.
