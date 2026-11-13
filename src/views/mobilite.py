@@ -1,0 +1,75 @@
+"""Vue 6 — Mobilité et analyse croisée pauvreté × dépendance automobile."""
+import streamlit as st
+
+from src import metrics as m
+from src import ui
+from src import visualizations as viz
+from src.data_loader import charger_communes_completes, charger_source
+
+
+def afficher() -> None:
+    ui.bandeau("Mobilité et analyse croisée",
+               "Dépendance à la voiture pour aller travailler, croisée avec la pauvreté communale.")
+
+    communes, probleme = charger_communes_completes()
+    mobilite, pb_mob = charger_source("mobilite")
+    if communes is None or mobilite is None:
+        if communes is None:
+            ui.etat_attente("communes", probleme)
+        if mobilite is None:
+            ui.etat_attente("mobilite", pb_mob)
+        return
+
+    d = communes.dropna(subset=["part_voiture_travail"])
+    if ui.vide_si_necessaire(d, "Aucune commune commune aux deux fichiers (vérifier les codes INSEE)."):
+        return
+
+    st.info("**Observations directes** (INSEE) : taux de pauvreté, revenu médian, part des actifs "
+            "allant travailler en voiture, taux de motorisation. **Limite** : ces indicateurs décrivent "
+            "l'ensemble des habitants d'une commune. Une forte motorisation communale ne signifie pas "
+            "que les ménages modestes de cette commune utilisent une voiture.", icon=":material/info:")
+
+    k = st.columns(3)
+    k[0].metric("Communes appariées", ui.nombre(len(d)))
+    k[1].metric("Part voiture domicile-travail (médiane)", f"{d['part_voiture_travail'].median():.1f} %"
+                .replace(".", ","))
+    if "taux_motorisation" in d and d["taux_motorisation"].notna().any():
+        k[2].metric("Taux de motorisation (médiane)", f"{d['taux_motorisation'].median():.1f} %".replace(".", ","))
+    else:
+        k[2].metric("Taux de motorisation", "non fourni")
+
+    deps = sorted(d["code_departement"].dropna().unique())
+    dep = st.multiselect("Départements (vide = tous)", deps, key="mob_dep")
+    sel = d[d["code_departement"].isin(dep)] if dep else d
+    if ui.vide_si_necessaire(sel):
+        return
+    choix = st.multiselect("Communes à mettre en évidence", sel["code_insee"].tolist(),
+                           format_func=lambda c: sel.set_index("code_insee").at[c, "nom_commune"],
+                           max_selections=8, key="mob_choix")
+
+    st.subheader("Pauvreté et usage de la voiture pour aller travailler")
+    paire = sel.dropna(subset=["taux_pauvrete"])
+    rho = m.correlation_spearman(paire["taux_pauvrete"], paire["part_voiture_travail"])
+    st.plotly_chart(viz.nuage_communes(paire, "taux_pauvrete", "part_voiture_travail",
+                                       "Taux de pauvreté (%)", "Actifs allant travailler en voiture (%)",
+                                       choix, rho), width="stretch")
+    ui.note("Chaque point est une commune. Une corrélation, même forte, ne prouve pas de lien causal "
+            "et ne décrit pas les comportements individuels (risque d'erreur écologique).")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("Distribution de la part voiture")
+        st.plotly_chart(viz.histogramme_variable(sel, "part_voiture_travail", "Part voiture (%)"),
+                        width="stretch")
+    with c2:
+        st.subheader("Par département")
+        st.plotly_chart(viz.boite_par_departement(sel, "part_voiture_travail", "Part voiture (%)"),
+                        width="stretch")
+
+    st.subheader("Tableau multicritère")
+    cols = [c for c in ["code_insee", "nom_commune", "code_departement", "population", "revenu_median_uc",
+                        "taux_pauvrete", "part_voiture_travail", "taux_motorisation"] if c in sel]
+    tableau = sel[sel["code_insee"].isin(choix)] if choix else sel
+    st.dataframe(tableau[cols].sort_values("taux_pauvrete", ascending=False), hide_index=True,
+                 width="stretch", height=420)
+    ui.telecharger_csv(tableau[cols], "communes_mobilite.csv", cle="dl_mob")
