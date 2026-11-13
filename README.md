@@ -105,3 +105,26 @@ Au moins 14 jours distincts sont nécessaires ; la moyenne mobile 7 jours demand
 - Les simulations affichent leurs hypothèses ; l'indice de vulnérabilité est exploratoire,
   accompagné d'une analyse de sensibilité, et ne constitue pas une liste de bénéficiaires.
 - Les départements d'outre-mer sont absents du jeu de prix actuel et du GeoJSON.
+
+
+## Importer les datasets manquants (officiels)
+
+Un importeur reproductible a été ajouté dans `scripts/import_datasets.py`.
+Il crée directement les CSV/GeoJSON attendus par les vues « Communes modestes »,
+« Mobilité », « Historique » et « Decision Lab » :
+
+```bash
+pip install requests
+python scripts/import_datasets.py --sources communes revenus mobilite historique
+python -m pytest
+streamlit run essence.py
+```
+
+Le workflow `.github/workflows/import-official-datasets.yml` permet aussi un import sur GitHub Actions.
+Documentation scientifique, sources, millésimes et limites :
+[`docs/SOURCES_IMPORT.md`](docs/SOURCES_IMPORT.md).
+
+**À savoir :** la mobilité importée est issue du RP **2022** (IRIS agrégés),
+Filosofi est **2023**, les contours sont **2026**. L'historique des prix est un
+**panel hebdomadaire échantillonné** de stations et non une médiane nationale
+exhaustive. Ne pas utiliser un résultat simulé comme une mesure réelle de 2027.
