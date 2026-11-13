@@ -1,0 +1,52 @@
+name: Importer les sources officielles CARBOVISION
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/import_datasets.py
+      - .github/workflows/import-official-datasets.yml
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Installer les dépendances
+        run: python -m pip install pandas requests pytest
+      - name: Importer INSEE, Etalab et prix-carburants
+        run: python scripts/import_datasets.py --sources communes revenus mobilite historique
+      - name: Valider les fichiers générés
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import pandas as pd
+          base = Path("dataset")
+          for sub in ("insee/communes_revenus.csv",
+                      "insee/communes_mobilite.csv",
+                      "historique/prix_historique.csv"):
+              path = base / sub
+              assert path.exists() and path.stat().st_size > 1000, sub
+              df = pd.read_csv(path, sep=";", decimal=",", dtype=str)
+              assert len(df) > 1000, sub
+              print(sub, len(df), "enregistrements")
+          geom = json.loads((base / "insee/communes.geojson").read_text())
+          assert len(geom["features"]) > 30000
+          PY
+      - name: Versionner seulement les fichiers publics préparés
+        run: |
+          git config user.name "carbovision-data-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dataset/insee/communes_revenus.csv dataset/insee/communes_mobilite.csv dataset/insee/communes.geojson dataset/historique/prix_historique.csv
+          git diff --cached --quiet && exit 0
+          git commit -m "data: integrate official datasets for CARBOVISION 2027"
+          git push
