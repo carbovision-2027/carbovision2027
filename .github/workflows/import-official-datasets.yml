@@ -49,4 +49,5 @@ jobs:
           git add dataset/insee/communes_revenus.csv dataset/insee/communes_mobilite.csv dataset/insee/communes.geojson dataset/historique/prix_historique.csv
           git diff --cached --quiet && exit 0
           git commit -m "data: integrate official datasets for CARBOVISION 2027"
+          git pull --rebase origin main
           git push
