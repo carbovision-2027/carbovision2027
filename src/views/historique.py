@@ -28,7 +28,11 @@ def _diagnostic(prix: pd.DataFrame) -> None:
 def afficher() -> None:
     prix, _, _ = charger_prix_stations()
     ui.bandeau("Évolution historique des prix",
-               "Évolution du prix médian national, variations et comparaison de périodes.")
+               "Évolution indicative des prix d’un panel de stations échantillonné, variations et périodes.")
+    st.info("**Couverture historique : échantillon de stations, non exhaustif.** "
+            "Le fichier produit par `scripts/import_datasets.py` reconstruit des instantanés hebdomadaires "
+            "à partir des archives officielles. Ses médianes sont celles du panel, pas les médianes "
+            "nationales officielles. Les stations et carburants couverts peuvent changer selon les dates.")
 
     _diagnostic(prix)
     hist, probleme = charger_source("historique")
@@ -65,8 +69,9 @@ def afficher() -> None:
     if mm:
         serie = m.ajouter_moyenne_mobile(serie)
     st.plotly_chart(viz.courbes_historique(serie, mm), width="stretch")
-    ui.note("Médiane nationale des prix relevés sur chaque période. Le panel de stations peut varier "
-            "d'un jour à l'autre : de faibles mouvements peuvent venir de la composition du panel.")
+    ui.note("Médiane des prix du panel échantillonné (et non médiane nationale exhaustive). "
+            "Le nombre de stations et la composition du panel peuvent varier selon les dates. "
+            "Les observations de l’importeur sont hebdomadaires, pas quotidiennes.")
 
     st.subheader("Variation sur la période sélectionnée")
     var = m.variation(serie, periode[0], periode[1])
