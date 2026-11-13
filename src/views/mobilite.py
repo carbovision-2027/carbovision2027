@@ -43,18 +43,25 @@ def afficher() -> None:
     sel = d[d["code_departement"].isin(dep)] if dep else d
     if ui.vide_si_necessaire(sel):
         return
-    choix = st.multiselect("Communes à mettre en évidence", sel["code_insee"].tolist(),
-                           format_func=lambda c: sel.set_index("code_insee").at[c, "nom_commune"],
-                           max_selections=8, key="mob_choix")
+    libelles = dict(zip(sel["code_insee"], sel["nom_commune"]))
+    choix = st.multiselect("Communes à mettre en évidence (tapez un nom)", list(libelles),
+                           format_func=lambda c: f"{libelles[c]} ({c})", max_selections=8, key="mob_choix")
 
-    st.subheader("Pauvreté et usage de la voiture pour aller travailler")
-    paire = sel.dropna(subset=["taux_pauvrete"])
-    rho = m.correlation_spearman(paire["taux_pauvrete"], paire["part_voiture_travail"])
-    st.plotly_chart(viz.nuage_communes(paire, "taux_pauvrete", "part_voiture_travail",
-                                       "Taux de pauvreté (%)", "Actifs allant travailler en voiture (%)",
-                                       choix, rho), width="stretch")
-    ui.note("Chaque point est une commune. Une corrélation, même forte, ne prouve pas de lien causal "
-            "et ne décrit pas les comportements individuels (risque d'erreur écologique).")
+    st.subheader("Niveau de vie et usage de la voiture pour aller travailler")
+    axes = {"taux_pauvrete": "Taux de pauvreté (%)",
+            "revenu_median_uc": "Revenu disponible médian par UC (€/an)"}
+    x = st.radio("Indicateur social en abscisse", list(axes), format_func=axes.get, horizontal=True,
+                 key="mob_x")
+    paire = sel.dropna(subset=[x])
+    rho = m.correlation_spearman(paire[x], paire["part_voiture_travail"])
+    st.plotly_chart(viz.nuage_communes(paire, x, "part_voiture_travail", axes[x],
+                                       "Actifs allant travailler en voiture (%)", choix, rho), width="stretch")
+    ui.note(f"{ui.nombre(len(paire))} communes. Chaque point est une commune. "
+            + ("Le taux de pauvreté n'est diffusé que pour les communes assez peuplées : ce nuage "
+               "sous-représente les communes rurales, souvent les plus dépendantes de la voiture. "
+               if x == "taux_pauvrete" else "")
+            + "Une corrélation, même forte, ne prouve pas de lien causal et ne décrit pas les "
+              "comportements individuels (risque d'erreur écologique).")
 
     c1, c2 = st.columns(2)
     with c1:

@@ -21,8 +21,9 @@ def afficher() -> None:
             "**Problématique.** *Dans quelles communes les ménages modestes sont-ils les plus touchés "
             "par la hausse de l'essence, pour que l'État y cible son aide carburant en 2027 ?*  \n"
             "**Décision publique visée.** Éclairer un ciblage territorial de l'aide carburant 2027 en "
-            "croisant trois dimensions : le **prix** du carburant (disponible ici), le **niveau de vie** "
-            "des habitants et leur **dépendance à la voiture** (données INSEE à intégrer). "
+            "croisant trois dimensions : le **prix** du carburant (instantané et historique 2025-2026), "
+            "le **niveau de vie** des habitants (INSEE Filosofi 2021) et leur **dépendance à la voiture** "
+            "(INSEE recensement 2021). "
             "L'observatoire explore des scénarios, il ne désigne pas de bénéficiaires."
         )
 

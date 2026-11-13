@@ -8,6 +8,8 @@ Règles appliquées :
 """
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -83,14 +85,35 @@ def carte_departements(par_dep: pd.DataFrame, geojson: dict, mode: str = "prix",
     return fig
 
 
+def cadrage(geojson: dict) -> tuple[dict, float]:
+    """Centre et niveau de zoom couvrant toutes les géométries du GeoJSON."""
+    xs, ys = [], []
+
+    def parcourir(c):
+        if isinstance(c[0], (int, float)):
+            xs.append(c[0]), ys.append(c[1])
+        else:
+            for x in c:
+                parcourir(x)
+
+    for f in geojson["features"]:
+        parcourir(f["geometry"]["coordinates"])
+    if not xs:
+        return CARTE_CENTRE, CARTE_ZOOM
+    etendue = max(max(xs) - min(xs), (max(ys) - min(ys)) * 1.4, 0.05)
+    zoom = max(min(math.log2(360 / etendue) - 0.6, 11), 3)
+    return {"lon": (min(xs) + max(xs)) / 2, "lat": (min(ys) + max(ys)) / 2}, zoom
+
+
 def carte_communes(df: pd.DataFrame, geojson: dict, colonne: str, libelle: str,
-                   hauteur: int = 620) -> go.Figure:
+                   hauteur: int = 620, centrer: bool = False) -> go.Figure:
+    centre, zoom = cadrage(geojson) if centrer else (CARTE_CENTRE, CARTE_ZOOM)
     fig = px.choropleth_map(
         df, geojson=geojson, locations="code_insee", featureidkey="properties.code",
         color=colonne, color_continuous_scale=SEQUENTIELLE, hover_name="nom_commune",
-        hover_data={"code_insee": True, colonne: ":.1f", "population": ":,"},
-        labels={colonne: libelle, "code_insee": "Code INSEE", "population": "Population"},
-        map_style="carto-positron", zoom=CARTE_ZOOM, center=CARTE_CENTRE, opacity=0.85,
+        hover_data={"code_insee": True, colonne: ":.1f", "population": ":,.0f"},
+        labels={colonne: libelle, "code_insee": "Code INSEE", "population": "Personnes"},
+        map_style="carto-positron", zoom=zoom, center=centre, opacity=0.85,
     )
     fig.update_traces(marker_line_width=0)
     fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=hauteur,
@@ -269,11 +292,11 @@ def histogramme_variable(df: pd.DataFrame, colonne: str, libelle: str) -> go.Fig
 
 def nuage_communes(df: pd.DataFrame, x: str, y: str, lx: str, ly: str,
                    selection: list[str] | None = None, rho: float | None = None) -> go.Figure:
-    fig = px.scatter(df, x=x, y=y, hover_name="nom_commune", opacity=0.45,
-                     color_discrete_sequence=[BLEU],
-                     hover_data={"code_insee": True, "population": ":,"},
-                     labels={x: lx, y: ly, "code_insee": "Code INSEE", "population": "Population"})
-    fig.update_traces(marker_size=6)
+    fig = px.scatter(df, x=x, y=y, hover_name="nom_commune", opacity=0.35,
+                     color_discrete_sequence=[BLEU], render_mode="webgl",
+                     hover_data={"code_insee": True, "population": ":,.0f"},
+                     labels={x: lx, y: ly, "code_insee": "Code INSEE", "population": "Personnes"})
+    fig.update_traces(marker_size=5)
     if selection:
         s = df[df["code_insee"].isin(selection)]
         fig.add_trace(go.Scatter(x=s[x], y=s[y], mode="markers+text", text=s["nom_commune"],

@@ -6,8 +6,8 @@ from src import cleaning
 from src import metrics as m
 from src import ui
 from src.data_loader import (CSV_OPTS, DATASET, SOURCES_OPTIONNELLES, charger_communes_completes,
-                             charger_geojson_dep, charger_prix_stations, charger_source,
-                             geojson_communes_present)
+                             charger_geojson_dep, charger_prix_stations,
+                             charger_source, geojson_communes_present)
 
 
 @st.cache_data
@@ -24,17 +24,21 @@ def _indicateurs(df: pd.DataFrame) -> pd.DataFrame:
     com = charger_source("communes")[0] is not None
     mob = charger_source("mobilite")[0] is not None
     periode = f"Dernier prix connu, au plus tard le {df['date_maj'].max():%d/%m/%Y}"
+    h = charger_source("historique")[0]
+    periode_hist = (f"Du {h['date_maj'].min():%d/%m/%Y} au {h['date_maj'].max():%d/%m/%Y} (panel hebdomadaire)"
+                    if h is not None else "—")
     lignes = [
         ("Prix affiché par station", "€/L", "Station", periode, "Flux prix-carburants", _statut(True)),
         ("Prix médian départemental", "€/L", "Département", periode, "Calcul (médiane des stations)", _statut(True)),
         ("Écart à la médiane nationale", "€/L et %", "Département", periode, "Calcul", _statut(True)),
         ("Écart interquartile départemental", "€/L", "Département", periode, "Calcul (Q3 − Q1)", _statut(True)),
-        ("Évolution du prix médian", "€/L, %", "France", "Selon l'historique fourni", "Historique prix-carburants",
-         _statut(hist)),
-        ("Taux de pauvreté (seuil 60 %)", "%", "Commune", "Millésime Filosofi", "INSEE Filosofi", _statut(com)),
-        ("Revenu disponible médian par UC", "€/an", "Commune", "Millésime Filosofi", "INSEE Filosofi", _statut(com)),
-        ("Part des actifs allant travailler en voiture", "%", "Commune", "Millésime RP", "INSEE RP", _statut(mob)),
-        ("Taux de motorisation des ménages", "%", "Commune", "Millésime RP", "INSEE RP", _statut(mob)),
+        ("Évolution du prix médian", "€/L, %", "France, département", periode_hist,
+         "Archives annuelles prix-carburants", _statut(hist)),
+        ("Taux de pauvreté (seuil 60 %)", "%", "Commune", "2021", "INSEE Filosofi 2021", _statut(com)),
+        ("Revenu disponible médian par UC", "€/an", "Commune", "2021", "INSEE Filosofi 2021", _statut(com)),
+        ("Part des actifs allant travailler en voiture", "%", "Commune (IRIS agrégés)", "2021",
+         "INSEE RP 2021 — activité des résidents", _statut(mob)),
+        ("Taux de motorisation des ménages", "%", "Commune", "2021", "INSEE RP 2021 — logement", _statut(mob)),
         ("Surcoût annuel simulé", "€/an", "Ménage type (scénario)", "2027 (hypothèse)", "Calcul — simulation",
          _statut(True)),
         ("Indice exploratoire de vulnérabilité", "score 0–100", "Commune", "Selon les sources", "Calcul — estimé",
@@ -62,7 +66,16 @@ def _ciblage() -> None:
                "puis pondéré : " + " · ".join(f"{m.INDICATEURS_INDICE[k]['libelle']} {v / total:.0%}"
                                                for k, v in poids.items() if v > 0)
                + ". Les communes sans valeur pour un indicateur pondéré sont exclues (pas d'imputation).")
-    c = communes.copy()
+    pop_min = st.select_slider("Taille minimale des communes (personnes)", [0, 500, 1_000, 2_000, 5_000, 10_000],
+                               value=1_000, key="lab_pop",
+                               help="Les très petites communes ont des indicateurs plus instables.")
+    metro = st.toggle("Limiter à la métropole et à la Corse (territoires couverts par les prix)", value=True,
+                      key="lab_metro", help="Les prix du carburant de l'observatoire ne couvrent pas "
+                                            "l'outre-mer, où la fiscalité et les prix sont différents.")
+    c = communes[communes["population"].fillna(0) >= pop_min]
+    if metro:
+        c = c[c["code_departement"].map(cleaning.classer_territoire) != "Outre-mer"]
+    c = c.copy()
     c["indice_exploratoire"] = m.indice_vulnerabilite(c, poids)
     c = c.dropna(subset=["indice_exploratoire"])
     top_n = st.slider("Taille du groupe de communes examiné", 10, 200, 50, 10, key="lab_top")
@@ -112,8 +125,10 @@ METHODO = """
 - **Prix des carburants** : flux instantané prix-carburants (data.gouv.fr), fichiers `prix.csv` et
   `stations.csv` dérivés du fichier brut `prix-des-carburants-en-france-flux-instantane-v2.csv`.
 - **Contours départementaux** : `dep.geojson` (gregoiredavid/france-geojson), clé `properties.code`.
-- **Sources attendues** : INSEE Filosofi (revenus, pauvreté), INSEE RP (mobilité, motorisation),
-  historique des prix — voir l'onglet *Indicateurs*.
+- **Historique des prix** : archives annuelles 2025 et 2026 de prix-carburants (tous les relevés).
+- **Communes** : INSEE Filosofi 2021 (revenu disponible médian par UC, taux de pauvreté à 60 %),
+  INSEE RP 2021 (actifs allant travailler en voiture, ménages motorisés), contours Etalab 2024.
+  Liens et dates de téléchargement : onglet *Qualité des données*.
 
 #### Choix statistiques
 - **Médiane** plutôt que moyenne : robuste aux prix extrêmes et aux erreurs de saisie.
@@ -129,14 +144,20 @@ METHODO = """
 3. **Un taux de pauvreté communal n'identifie pas les ménages modestes automobilistes** (erreur
    écologique) : il décrit une population, pas des individus.
 4. **Corrélation n'est pas causalité.**
-5. **Instantané** : les données de prix ne décrivent pas une évolution ; aucune tendance n'en est tirée.
-6. **Couverture** : départements d'outre-mer absents du jeu de données et du GeoJSON.
-7. **Simulations** : kilométrage et consommation sont des hypothèses explicites, pas des mesures.
-8. **Indice exploratoire** : dépend des pondérations, d'où l'analyse de sensibilité.
+5. **Historique reconstruit** : chaque jour, dernier prix connu de chaque station (valable 7 jours) ;
+   les 7 premiers jours de 2025 sont écartés (période de mise en route). Contrôle : à la date de
+   `prix.csv`, la médiane reconstruite coïncide avec celle de l'instantané.
+6. **Couverture** : départements d'outre-mer absents des prix et de `dep.geojson` ; Guadeloupe,
+   Guyane et Mayotte absentes de Filosofi.
+7. **Décalage temporel** : revenus et mobilité de 2021, prix de 2025-2026 : la situation sociale a
+   pu évoluer depuis. Taux de pauvreté non diffusé pour les petites communes.
+8. **Simulations** : kilométrage et consommation sont des hypothèses explicites, pas des mesures.
+9. **Indice exploratoire** : dépend des pondérations, d'où l'analyse de sensibilité.
 
 #### Reproductibilité
-Le code de calcul est dans `src/` (fonctions pures testées dans `tests/`). Lancer :
-`streamlit run essence.py` ; tests : `python -m pytest`.
+Le code de calcul est dans `src/` (fonctions pures testées dans `tests/`). Données externes :
+`python scripts/preparer_donnees.py --telecharger`. Lancer : `streamlit run essence.py` ;
+tests : `python -m pytest`.
 """
 
 

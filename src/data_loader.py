@@ -38,10 +38,10 @@ COLONNES_STATIONS = ["id_station", "latitude", "longitude", "code_postal", "vill
 
 SOURCES_OPTIONNELLES: dict[str, dict] = {
     "historique": {
-        "titre": "Historique des prix par station",
+        "titre": "Historique des prix par station (panel hebdomadaire)",
         "fichier": "dataset/historique/prix_historique.csv",
-        "source": "data.gouv.fr — « Prix des carburants en France – Flux quotidien » ou "
-                  "archives annuelles (prix-carburants.gouv.fr), converties en CSV.",
+        "source": "data.gouv.fr — archives annuelles prix-carburants (donnees.roulez-eco.fr), "
+                  "importées par `scripts/import_datasets.py` (panel échantillonné).",
         "colonnes": {
             "id_station": "Identifiant de la station (texte, identique à stations.csv)",
             "date_maj": "Date et heure du relevé (AAAA-MM-JJ HH:MM)",
@@ -54,19 +54,20 @@ SOURCES_OPTIONNELLES: dict[str, dict] = {
     "communes": {
         "titre": "Revenus et pauvreté par commune (INSEE Filosofi)",
         "fichier": "dataset/insee/communes_revenus.csv",
-        "source": "INSEE — « Revenus, pauvreté et niveau de vie » (Filosofi), "
-                  "fichier communal. Le taux de pauvreté n'est diffusé que pour les "
-                  "communes assez peuplées (secret statistique).",
+        "source": "INSEE — Filosofi 2021, « Structure et distribution des revenus », base communes "
+                  "(revenu disponible). Le taux de pauvreté n'est diffusé que pour les communes "
+                  "assez peuplées (secret statistique).",
         "colonnes": {
             "code_insee": "Code officiel géographique de la commune, 5 caractères (ex. 01004, 2A004)",
             "nom_commune": "Libellé de la commune",
             "code_departement": "Code département (01…95, 2A, 2B, 971…976)",
-            "population": "Population municipale (habitants)",
+            "population": "Personnes dans les ménages fiscaux (Filosofi)",
+            "nb_menages": "Nombre de ménages fiscaux (optionnel)",
             "revenu_median_uc": "Revenu disponible médian par unité de consommation (€/an)",
             "taux_pauvrete": "Taux de pauvreté au seuil de 60 % (%) — vide si secret statistique",
             "annee": "Millésime Filosofi (ex. 2021)",
         },
-        "exemple": "code_insee;nom_commune;code_departement;population;revenu_median_uc;taux_pauvrete;annee",
+        "exemple": "code_insee;nom_commune;code_departement;population;nb_menages;revenu_median_uc;taux_pauvrete;annee",
     },
     "mobilite": {
         "titre": "Mobilité domicile-travail et motorisation par commune (INSEE RP)",
@@ -158,7 +159,7 @@ def lire_source_optionnelle(nom: str, racine: Path | None = None) -> tuple[pd.Da
     if nom == "historique":
         df["date_maj"] = pd.to_datetime(df["date_maj"], errors="coerce")
         df = nettoyer_prix(df)
-    for col in ("population", "revenu_median_uc", "taux_pauvrete", "actifs_occupes",
+    for col in ("population", "nb_menages", "revenu_median_uc", "taux_pauvrete", "actifs_occupes",
                 "part_voiture_travail", "taux_motorisation"):
         if col in df:
             df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -198,6 +199,11 @@ def charger_source(nom: str) -> tuple[pd.DataFrame | None, list[str]]:
 
 def charger_communes_completes() -> tuple[pd.DataFrame | None, list[str]]:
     """Communes INSEE (revenus) + mobilité si disponible, jointes sur le code INSEE."""
+    return _communes_completes()
+
+
+@st.cache_data(show_spinner="Chargement des données communales…")
+def _communes_completes() -> tuple[pd.DataFrame | None, list[str]]:
     communes, pb = charger_source("communes")
     if communes is None:
         return None, pb
@@ -208,3 +214,5 @@ def charger_communes_completes() -> tuple[pd.DataFrame | None, list[str]]:
         communes = communes.merge(mobilite[cols], on="code_insee", how="left",
                                   validate="one_to_one")
     return communes, pb + pb_mob
+
+
