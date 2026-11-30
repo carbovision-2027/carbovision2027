@@ -121,6 +121,59 @@ def carte_communes(df: pd.DataFrame, geojson: dict, colonne: str, libelle: str,
     return fig
 
 
+def carte_allocations_communes(df: pd.DataFrame, geojson: dict,
+                               departements_geojson: dict | None = None,
+                               hauteur: int = 520) -> go.Figure:
+    """Carte locale des enveloppes territoriales hypothétiques (sans fond externe)."""
+    centre, zoom = cadrage(geojson)
+    fig = px.choropleth_map(
+        df, geojson=geojson, locations="code_insee", featureidkey="properties.code",
+        color="allocation_optimisee_eur", color_continuous_scale=SEQUENTIELLE,
+        hover_name="nom_commune",
+        hover_data={
+            "code_insee": True,
+            "allocation_optimisee_eur": ":,.0f",
+            "population": ":,.0f",
+            "priorite_personnalisee": ":.2f",
+            "allocation_par_resident_eur": ":.2f",
+        },
+        labels={
+            "code_insee": "Code INSEE",
+            "allocation_optimisee_eur": "Enveloppe territoriale annuelle (€)",
+            "population": "Population de référence (personnes)",
+            "priorite_personnalisee": "Score de priorité (0–1)",
+            "allocation_par_resident_eur": "Enveloppe par résident (€)",
+        },
+        map_style="white-bg", zoom=zoom, center=centre, opacity=0.9,
+    )
+    if departements_geojson and departements_geojson.get("features"):
+        codes = [str(feature.get("properties", {}).get("code", ""))
+                 for feature in departements_geojson["features"]]
+        context = go.Choroplethmap(
+            geojson=departements_geojson,
+            locations=codes,
+            z=[0] * len(codes),
+            featureidkey="properties.code",
+            colorscale=[[0, "#e2e8f0"], [1, "#e2e8f0"]],
+            zmin=0,
+            zmax=1,
+            showscale=False,
+            marker_opacity=0.65,
+            marker_line_color="#94a3b8",
+            marker_line_width=1.0,
+            hoverinfo="skip",
+            name="Limites départementales",
+        )
+        fig.add_trace(context)
+        fig.data = (fig.data[-1], *fig.data[:-1])
+    fig.update_traces(marker_line_width=0.45, marker_line_color="white")
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=8, b=0), height=hauteur,
+        coloraxis_colorbar=dict(title="Enveloppe<br>annuelle (€)", thickness=12, len=0.7),
+    )
+    return fig
+
+
 # --------------------------------------------------------------------------- #
 # Prix
 # --------------------------------------------------------------------------- #

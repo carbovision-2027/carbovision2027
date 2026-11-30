@@ -8,7 +8,7 @@ import streamlit as st
 
 from src import ui
 from src.views import (accueil, analyse_prix, carte, communes, decision_lab, historique,
-                       mobilite, simulateur)
+                       mobilite, optimisation_aides, simulateur)
 
 st.set_page_config(page_title="CARBOVISION 2027", page_icon=":material/local_gas_station:",
                    layout="wide")
@@ -33,6 +33,8 @@ pages = {
     "Aide à la décision": [
         st.Page(simulateur.afficher, title="Fuel Shock Simulator 2027", icon=":material/tune:",
                 url_path="simulateur"),
+        st.Page(optimisation_aides.afficher, title="Optimisation des aides", icon=":material/account_balance:",
+                url_path="optimisation-aides"),
         st.Page(decision_lab.afficher, title="Decision Lab & méthodologie", icon=":material/fact_check:",
                 url_path="decision-lab"),
     ],

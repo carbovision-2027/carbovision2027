@@ -19,10 +19,23 @@ def _statut(present: bool) -> str:
     return "Disponible" if present else "En attente de données"
 
 
+def _annees_source(frame: pd.DataFrame | None) -> str:
+    if frame is None or "annee" not in frame:
+        return "non précisé"
+    annees = sorted(pd.to_numeric(frame["annee"], errors="coerce").dropna().astype(int).unique())
+    return ", ".join(str(annee) for annee in annees) or "non précisé"
+
+
 def _indicateurs(df: pd.DataFrame) -> pd.DataFrame:
     hist = charger_source("historique")[0] is not None
-    com = charger_source("communes")[0] is not None
-    mob = charger_source("mobilite")[0] is not None
+    communes, _ = charger_source("communes")
+    mobilite, _ = charger_source("mobilite")
+    com = communes is not None
+    mob = mobilite is not None
+    annee_com = _annees_source(communes)
+    annee_mob = _annees_source(mobilite)
+    motorisation = bool(mobilite is not None and "taux_motorisation" in mobilite
+                        and mobilite["taux_motorisation"].notna().any())
     periode = f"Dernier prix connu, au plus tard le {df['date_maj'].max():%d/%m/%Y}"
     h = charger_source("historique")[0]
     periode_hist = (f"Du {h['date_maj'].min():%d/%m/%Y} au {h['date_maj'].max():%d/%m/%Y} (panel hebdomadaire)"
@@ -34,14 +47,18 @@ def _indicateurs(df: pd.DataFrame) -> pd.DataFrame:
         ("Écart interquartile départemental", "€/L", "Département", periode, "Calcul (Q3 − Q1)", _statut(True)),
         ("Évolution du prix médian", "€/L, %", "France, département", periode_hist,
          "Archives annuelles prix-carburants", _statut(hist)),
-        ("Taux de pauvreté (seuil 60 %)", "%", "Commune", "2021", "INSEE Filosofi 2021", _statut(com)),
-        ("Revenu disponible médian par UC", "€/an", "Commune", "2021", "INSEE Filosofi 2021", _statut(com)),
-        ("Part des actifs allant travailler en voiture", "%", "Commune (IRIS agrégés)", "2021",
-         "INSEE RP 2021 — activité des résidents", _statut(mob)),
-        ("Taux de motorisation des ménages", "%", "Commune", "2021", "INSEE RP 2021 — logement", _statut(mob)),
+        ("Taux de pauvreté (seuil 60 %)", "%", "Commune", annee_com,
+         f"INSEE Filosofi {annee_com}", _statut(com)),
+        ("Niveau de vie médian par UC", "€/an", "Commune", annee_com,
+         f"INSEE Filosofi {annee_com}", _statut(com)),
+        ("Part des actifs allant travailler en voiture", "%", "Commune (IRIS agrégés)", annee_mob,
+         f"INSEE RP {annee_mob} — activité des résidents", _statut(mob)),
+        ("Taux de motorisation des ménages", "%", "Commune", annee_mob,
+         "Non renseigné dans le fichier mobilité actuel" if not motorisation else f"INSEE RP {annee_mob}",
+         "Disponible" if motorisation else "Non disponible"),
         ("Surcoût annuel simulé", "€/an", "Ménage type (scénario)", "2027 (hypothèse)", "Calcul — simulation",
          _statut(True)),
-        ("Indice exploratoire de vulnérabilité", "score 0–100", "Commune", "Selon les sources", "Calcul — estimé",
+        ("Indice exploratoire de vulnérabilité", "score 0–100", "Commune", f"Filosofi {annee_com}; RP {annee_mob}", "Calcul — estimé",
          _statut(com)),
     ]
     return pd.DataFrame(lignes, columns=["Indicateur", "Unité", "Maille", "Période", "Source", "Statut"])
@@ -126,8 +143,9 @@ METHODO = """
   `stations.csv` dérivés du fichier brut `prix-des-carburants-en-france-flux-instantane-v2.csv`.
 - **Contours départementaux** : `dep.geojson` (gregoiredavid/france-geojson), clé `properties.code`.
 - **Historique des prix** : archives annuelles 2025 et 2026 de prix-carburants (tous les relevés).
-- **Communes** : INSEE Filosofi 2021 (revenu disponible médian par UC, taux de pauvreté à 60 %),
-  INSEE RP 2021 (actifs allant travailler en voiture, ménages motorisés), contours Etalab 2024.
+- **Communes** : INSEE Filosofi 2023 (niveau de vie médian par UC, taux de pauvreté à 60 %),
+  INSEE RP 2022 (part des actifs occupés allant travailler en voiture, agrégée depuis les IRIS),
+  contours communaux Etalab 2026. Le champ de motorisation est vide dans le fichier mobilité actuel.
   Liens et dates de téléchargement : onglet *Qualité des données*.
 
 #### Choix statistiques
@@ -149,14 +167,16 @@ METHODO = """
    `prix.csv`, la médiane reconstruite coïncide avec celle de l'instantané.
 6. **Couverture** : départements d'outre-mer absents des prix et de `dep.geojson` ; Guadeloupe,
    Guyane et Mayotte absentes de Filosofi.
-7. **Décalage temporel** : revenus et mobilité de 2021, prix de 2025-2026 : la situation sociale a
-   pu évoluer depuis. Taux de pauvreté non diffusé pour les petites communes.
+7. **Décalage temporel et géographique** : Filosofi 2023 et mobilité RP 2022 (IRIS en géographie 2024,
+   contours communaux 2026), prix de 2025-2026 : la situation sociale a pu évoluer depuis et les
+   unités géographiques ne sont pas parfaitement comparables. Taux de pauvreté non diffusé pour de
+   nombreuses petites communes; ces valeurs ne sont pas imputées.
 8. **Simulations** : kilométrage et consommation sont des hypothèses explicites, pas des mesures.
 9. **Indice exploratoire** : dépend des pondérations, d'où l'analyse de sensibilité.
 
 #### Reproductibilité
-Le code de calcul est dans `src/` (fonctions pures testées dans `tests/`). Données externes :
-`python scripts/preparer_donnees.py --telecharger`. Lancer : `streamlit run essence.py` ;
+Le code de calcul est dans `src/` (fonctions pures testées dans `tests/`). Import explicite des données :
+`python scripts/import_datasets.py --sources communes revenus mobilite historique`. Lancer : `streamlit run essence.py` ;
 tests : `python -m pytest`.
 """
 

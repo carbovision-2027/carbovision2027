@@ -54,40 +54,39 @@ SOURCES_OPTIONNELLES: dict[str, dict] = {
     "communes": {
         "titre": "Revenus et pauvreté par commune (INSEE Filosofi)",
         "fichier": "dataset/insee/communes_revenus.csv",
-        "source": "INSEE — Filosofi 2021, « Structure et distribution des revenus », base communes "
-                  "(revenu disponible). Le taux de pauvreté n'est diffusé que pour les communes "
-                  "assez peuplées (secret statistique).",
+        "source": "INSEE — Filosofi 2023, base communale : niveau de vie médian par UC et taux de pauvreté. "
+                  "Le taux de pauvreté n'est diffusé que pour les communes assez peuplées (secret statistique).",
         "colonnes": {
             "code_insee": "Code officiel géographique de la commune, 5 caractères (ex. 01004, 2A004)",
             "nom_commune": "Libellé de la commune",
             "code_departement": "Code département (01…95, 2A, 2B, 971…976)",
             "population": "Personnes dans les ménages fiscaux (Filosofi)",
             "nb_menages": "Nombre de ménages fiscaux (optionnel)",
-            "revenu_median_uc": "Revenu disponible médian par unité de consommation (€/an)",
+            "revenu_median_uc": "Niveau de vie médian par unité de consommation (€/an)",
             "taux_pauvrete": "Taux de pauvreté au seuil de 60 % (%) — vide si secret statistique",
-            "annee": "Millésime Filosofi (ex. 2021)",
+            "annee": "Millésime Filosofi (2023 dans le dépôt)",
         },
         "exemple": "code_insee;nom_commune;code_departement;population;nb_menages;revenu_median_uc;taux_pauvrete;annee",
     },
     "mobilite": {
         "titre": "Mobilité domicile-travail et motorisation par commune (INSEE RP)",
         "fichier": "dataset/insee/communes_mobilite.csv",
-        "source": "INSEE — Recensement de la population : tableaux « Activité – mobilité "
-                  "domicile-travail » (MOBPRO / base communale) et « Logement » (équipement automobile).",
+        "source": "INSEE — Recensement de la population 2022, activité des résidents : tableaux IRIS "
+                  "agrégés à la commune pour la part des actifs allant travailler en voiture.",
         "colonnes": {
             "code_insee": "Code officiel géographique de la commune, 5 caractères",
             "actifs_occupes": "Nombre d'actifs occupés de 15 ans ou plus",
             "part_voiture_travail": "Part des actifs utilisant voiture/camion/fourgonnette pour aller travailler (%)",
-            "taux_motorisation": "Part des ménages disposant d'au moins une voiture (%) — optionnelle",
-            "annee": "Millésime du recensement",
+            "taux_motorisation": "Part des ménages disposant d'au moins une voiture (%) — vide dans le fichier actuel",
+            "annee": "Millésime du recensement (2022 dans le dépôt)",
         },
         "exemple": "code_insee;actifs_occupes;part_voiture_travail;taux_motorisation;annee",
     },
     "communes_geojson": {
         "titre": "Contours des communes (GeoJSON)",
         "fichier": "dataset/insee/communes.geojson",
-        "source": "IGN Admin Express ou dépôt gregoiredavid/france-geojson "
-                  "(version simplifiée), avec `properties.code` = code INSEE.",
+        "source": "Etalab — contours administratifs, millésime 2026 (version simplifiée), "
+                  "avec `properties.code` = code INSEE.",
         "colonnes": {"properties.code": "Code INSEE de la commune", "properties.nom": "Libellé"},
         "exemple": '{"type": "FeatureCollection", "features": [{"properties": {"code": "…", "nom": "…"}, …}]}',
     },

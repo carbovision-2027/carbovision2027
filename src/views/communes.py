@@ -7,7 +7,7 @@ from src import visualizations as viz
 from src.data_loader import charger_communes_completes, charger_geojson_communes, charger_geojson_dep
 
 VARIABLES = {"taux_pauvrete": "Taux de pauvreté (%)",
-             "revenu_median_uc": "Revenu disponible médian par UC (€/an)"}
+             "revenu_median_uc": "Niveau de vie médian par UC (€/an)"}
 MAX_COMMUNES_CARTE = 6_000  # au-delà, la carte devient trop lourde pour le navigateur
 
 
@@ -18,7 +18,7 @@ def _sous_geojson(geo: dict, codes: set[str]) -> dict:
 
 def afficher() -> None:
     ui.bandeau("Communes modestes",
-               "Niveau de vie et pauvreté des habitants, commune par commune (INSEE Filosofi 2021).")
+               "Niveau de vie et pauvreté des habitants, commune par commune (INSEE Filosofi 2023).")
     st.markdown("Cette vue répond à la dimension sociale de la problématique. Les jointures se font "
                 "sur le **code INSEE** de la commune (et non sur le code postal ou le nom). Les données "
                 "de pauvreté ne sont **jamais** déduites des prix du carburant.")
@@ -76,7 +76,7 @@ def afficher() -> None:
         st.plotly_chart(viz.boite_par_departement(sel, var, VARIABLES[var]), width="stretch")
     rho = m.correlation_spearman(communes["revenu_median_uc"], communes["taux_pauvrete"])
     ui.note(f"Corrélation de rang revenu médian ↔ taux de pauvreté : ρ = {rho:.2f}".replace(".", ",")
-            + ". Maille : commune · Indicateurs INSEE observés en 2021 (pas d'estimation dans cette vue).")
+            + ". Maille : commune · Indicateurs Filosofi observés en 2023 (pas d'estimation dans cette vue).")
 
     st.subheader("Rechercher et comparer des communes")
     recherche = st.text_input("Nom ou code INSEE", key="com_rech", placeholder="ex. 2A004 ou Ajaccio")
@@ -93,7 +93,7 @@ def afficher() -> None:
         "code_insee": "Code INSEE", "nom_commune": "Commune", "code_departement": "Dép.",
         "population": st.column_config.NumberColumn("Personnes (ménages fiscaux)", format="%d"),
         "nb_menages": st.column_config.NumberColumn("Ménages", format="%d"),
-        "revenu_median_uc": st.column_config.NumberColumn("Revenu médian (€/an/UC)", format="%d"),
+        "revenu_median_uc": st.column_config.NumberColumn("Niveau de vie médian (€/an/UC)", format="%d"),
         "taux_pauvrete": st.column_config.NumberColumn("Pauvreté (%)", format="%.0f"),
         "part_voiture_travail": st.column_config.NumberColumn("Voiture travail (%)", format="%.1f"),
         "taux_motorisation": st.column_config.NumberColumn("Ménages motorisés (%)", format="%.1f"),

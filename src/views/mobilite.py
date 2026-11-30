@@ -1,5 +1,6 @@
 """Vue 6 — Mobilité et analyse croisée pauvreté × dépendance automobile."""
 import streamlit as st
+import pandas as pd
 
 from src import metrics as m
 from src import ui
@@ -24,10 +25,14 @@ def afficher() -> None:
     if ui.vide_si_necessaire(d, "Aucune commune commune aux deux fichiers (vérifier les codes INSEE)."):
         return
 
-    st.info("**Observations directes** (INSEE) : taux de pauvreté, revenu médian, part des actifs "
-            "allant travailler en voiture, taux de motorisation. **Limite** : ces indicateurs décrivent "
-            "l'ensemble des habitants d'une commune. Une forte motorisation communale ne signifie pas "
-            "que les ménages modestes de cette commune utilisent une voiture.", icon=":material/info:")
+    years = sorted(pd.to_numeric(mobilite["annee"], errors="coerce").dropna().astype(int).unique()) \
+        if "annee" in mobilite else []
+    year_label = ", ".join(map(str, years)) or "millésime non précisé"
+    st.info(f"**Observations directes** (INSEE RP {year_label}) : taux de pauvreté, niveau de vie médian "
+            "et part des actifs occupés allant travailler en voiture. Le taux de motorisation des ménages "
+            "n'est pas renseigné dans le fichier actuel. **Limite** : ces indicateurs décrivent l'ensemble "
+            "des habitants d'une commune. Ils ne permettent pas d'identifier les ménages modestes qui utilisent une voiture.",
+            icon=":material/info:")
 
     k = st.columns(3)
     k[0].metric("Communes appariées", ui.nombre(len(d)))
