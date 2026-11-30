@@ -68,14 +68,17 @@ def afficher() -> None:
                    f"Disponible au pas journalier avec au moins {m.MIN_JOURS_MOYENNE_MOBILE} jours.")
     if mm:
         serie = m.ajouter_moyenne_mobile(serie)
-    st.plotly_chart(viz.courbes_historique(serie, mm), width="stretch")
+    st.plotly_chart(viz.courbes_historique(serie, mm), width="stretch",
+                    alt="Évolution temporelle des médianes de prix affichés dans le panel historique échantillonné.")
     ui.note("Médiane des prix du panel échantillonné (et non médiane nationale exhaustive). "
             "Le nombre de stations et la composition du panel peuvent varier selon les dates. "
             "Les observations de l’importeur sont hebdomadaires, pas quotidiennes.")
 
     st.subheader("Variation sur la période sélectionnée")
     var = m.variation(serie, periode[0], periode[1])
-    st.dataframe(var, hide_index=True, width="stretch", column_config={
+    st.dataframe(var, hide_index=True, width="stretch",
+                 alt="Variations des prix du panel entre la première et la dernière observation de la période choisie.",
+                 column_config={
         "prix_debut": st.column_config.NumberColumn("Début (€/L)", format="%.3f"),
         "prix_fin": st.column_config.NumberColumn("Fin (€/L)", format="%.3f"),
         "variation_eur": st.column_config.NumberColumn("Variation (€/L)", format="%+.3f"),
@@ -86,7 +89,8 @@ def afficher() -> None:
     p1 = a.slider("Période 1", dmin, dmax, (dmin, dmin + (dmax - dmin) / 2), format="DD/MM/YYYY", key="hist_p1")
     p2 = b.slider("Période 2", dmin, dmax, (dmin + (dmax - dmin) / 2, dmax), format="DD/MM/YYYY", key="hist_p2")
     comp = m.comparer_periodes(m.serie_mediane(hist[hist["carburant"].isin(choix)]), p1, p2)
-    st.dataframe(comp, hide_index=True, width="stretch", column_config={
+    st.dataframe(comp, hide_index=True, width="stretch",
+                 alt="Comparaison des médianes de prix du panel entre les deux périodes choisies.", column_config={
         "periode_1": st.column_config.NumberColumn("Période 1 (€/L)", format="%.3f"),
         "periode_2": st.column_config.NumberColumn("Période 2 (€/L)", format="%.3f"),
         "ecart_eur": st.column_config.NumberColumn("Écart (€/L)", format="%+.3f"),

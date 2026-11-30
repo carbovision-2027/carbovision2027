@@ -14,17 +14,17 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
-from src.metrics import ORDRE_CARBURANTS
+from src.metrics import INDICATEURS_INDICE, ORDRE_CARBURANTS
 
 # Palette catégorielle validée (ordre fixe, jamais recyclé)
-CATEGORIELLE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+CATEGORIELLE = ["#0369a1", "#d97706", "#0f766e", "#7c3aed", "#475569", "#dc2626", "#0891b2", "#15803d"]
 BLEU, ORANGE, AQUA = CATEGORIELLE[0], CATEGORIELLE[1], CATEGORIELLE[2]
-ENCRE_SECONDAIRE = "#52514e"
-GRIS_MUET = "#898781"
+ENCRE_SECONDAIRE = "#475569"
+GRIS_MUET = "#64748b"
 COULEURS_CARBURANTS = dict(zip(ORDRE_CARBURANTS, CATEGORIELLE))
 
-SEQUENTIELLE = ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#2a78d6", "#1c5cab", "#104281", "#0d366b"]
-DIVERGENTE = [[0.0, "#184f95"], [0.25, "#6da7ec"], [0.5, "#f0efec"], [0.75, "#ee8f8e"], [1.0, "#b8302f"]]
+SEQUENTIELLE = ["#dbeafe", "#bfdbfe", "#93c5fd", "#60a5fa", "#3b82f6", "#2563eb", "#1d4ed8", "#1e3a8a"]
+DIVERGENTE = [[0.0, "#1d4ed8"], [0.25, "#93c5fd"], [0.5, "#f1f5f9"], [0.75, "#fca5a5"], [1.0, "#b91c1c"]]
 
 CARTE_CENTRE = {"lat": 46.6, "lon": 2.4}
 CARTE_ZOOM = 4.6
@@ -119,6 +119,96 @@ def carte_communes(df: pd.DataFrame, geojson: dict, colonne: str, libelle: str,
     fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=hauteur,
                       coloraxis_colorbar=dict(title=libelle, thickness=12, len=0.6))
     return fig
+
+
+def carte_vulnerabilite_communes(df: pd.DataFrame, geojson: dict, score_col: str,
+                                 indicateurs: list[str], hauteur: int = 620,
+                                 libelle_couleur: str = "Indice exploratoire (0–100)") -> go.Figure:
+    """Show scored communes and gray, explicitly unscored communes in context."""
+    codes_score = set(df.loc[df[score_col].notna(), "code_insee"].astype(str))
+    features = geojson.get("features", [])
+    unscored = [f for f in features
+                if str(f.get("properties", {}).get("code", "")) not in codes_score]
+    score_geo = {"type": "FeatureCollection", "features": features}
+    score_rows = df[df[score_col].notna()].copy()
+    fig = px.choropleth_map(
+        score_rows, geojson=score_geo, locations="code_insee", featureidkey="properties.code",
+        color=score_col, range_color=(0, 100), color_continuous_scale=SEQUENTIELLE,
+        hover_name="nom_commune",
+        hover_data={"code_insee": True, score_col: ":.1f", "population": ":,.0f"},
+        labels={score_col: libelle_couleur, "code_insee": "Code INSEE",
+                "population": "Personnes (métadonnée Filosofi)"},
+        map_style="carto-positron", opacity=0.9,
+    )
+    if unscored:
+        index = df.set_index("code_insee", drop=False)
+        missing_data = []
+        locations = []
+        names = []
+        for feature in unscored:
+            props = feature.get("properties", {})
+            code = str(props.get("code", ""))
+            locations.append(code)
+            names.append(str(props.get("nom", code)))
+            if code not in index.index:
+                missing_data.append("Commune absente des indicateurs")
+            else:
+                row = index.loc[code]
+                missing_data.append(", ".join(
+                    INDICATEURS_INDICE[k]["libelle"] for k in indicateurs
+                    if k not in row or pd.isna(row[k])) or "Valeur non disponible")
+        context = go.Choroplethmap(
+            geojson={"type": "FeatureCollection", "features": unscored},
+            locations=locations, z=[0] * len(locations), featureidkey="properties.code",
+            customdata=list(zip(locations, names, missing_data)),
+            colorscale=[[0, "#e8ecf1"], [1, "#e8ecf1"]], zmin=0, zmax=1,
+            showscale=False, marker_opacity=0.9, marker_line_color="white",
+            marker_line_width=0.35,
+            hovertemplate=("<b>%{customdata[1]}</b><br>Code INSEE : %{customdata[0]}<br>"
+                           "Indice non calculé<br>Indicateurs manquants : %{customdata[2]}<extra></extra>"),
+            name="Communes non scorées",
+        )
+        fig.add_trace(context)
+        fig.data = (fig.data[-1], *fig.data[:-1])
+    fig.update_traces(marker_line_width=0.4, marker_line_color="white")
+    fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=hauteur,
+                      coloraxis=dict(cmin=0, cmax=100,
+                                     colorbar=dict(title=libelle_couleur, thickness=12, len=0.6)))
+    return fig
+
+
+def comparaison_regions_vulnerabilite(regions: pd.DataFrame) -> go.Figure:
+    """Compare median commune scores without treating commune counts as rates."""
+    d = regions.sort_values("score_median", ascending=True)
+    fig = px.bar(d, x="score_median", y="nom_region", orientation="h",
+                 color="score_median", color_continuous_scale=SEQUENTIELLE,
+                 range_color=(0, 100),
+                 hover_data={"code_region": True, "communes_scorees": True,
+                             "score_median": ":.1f", "score_q1": ":.1f", "score_q3": ":.1f"},
+                 labels={"nom_region": "Région", "score_median": "Médiane des scores communaux",
+                         "code_region": "Code région", "communes_scorees": "Communes avec score",
+                         "score_q1": "Q1", "score_q3": "Q3"})
+    fig.update_xaxes(range=[0, 100], title="Médiane du score communal (0–100)")
+    fig.update_yaxes(title=None)
+    fig.update_layout(coloraxis_showscale=False)
+    fig.update_traces(text=d["score_median"].map(lambda x: f"{x:.1f}"),
+                      textposition="outside", cliponaxis=False)
+    return mise_en_forme(fig, max(360, 30 * len(d) + 100))
+
+
+def contributions_vulnerabilite(contributions: pd.DataFrame) -> go.Figure:
+    d = contributions.sort_values("contribution_points", ascending=True)
+    fig = px.bar(d, x="contribution_points", y="indicateur", orientation="h",
+                 color_discrete_sequence=[BLEU],
+                 hover_data={"valeur": True, "poids_pct": ":.1f",
+                             "contribution_points": ":.2f"},
+                 labels={"indicateur": "Indicateur", "contribution_points": "Points sur 100",
+                         "valeur": "Valeur observée", "poids_pct": "Poids normalisé (%)"})
+    fig.update_xaxes(rangemode="tozero", title="Contribution pondérée au score (points)")
+    fig.update_yaxes(title=None)
+    fig.update_traces(text=d["contribution_points"].map(lambda x: f"{x:.1f}"),
+                      textposition="outside", cliponaxis=False)
+    return mise_en_forme(fig, max(280, 52 * len(d) + 120))
 
 
 def carte_allocations_communes(df: pd.DataFrame, geojson: dict,
@@ -275,6 +365,61 @@ def dispersion_departements(par_dep: pd.DataFrame, n: int = 25) -> go.Figure:
     return mise_en_forme(fig, 26 * len(d) + 100)
 
 
+def carte_regions_vulnerabilite(regions: pd.DataFrame, geojson: dict) -> go.Figure:
+    """Compact national map of regional median commune scores; gray means unavailable."""
+    all_features = geojson.get("features", [])
+    scored_codes = set(regions["code_region"].astype(str))
+    unscored = [feature for feature in all_features
+                if str(feature.get("properties", {}).get("code", "")).zfill(2) not in scored_codes]
+    data = regions.copy()
+    data["code_region"] = data["code_region"].astype(str).str.zfill(2)
+    full_geojson = {"type": "FeatureCollection", "features": all_features}
+    fig = px.choropleth_map(
+        data, geojson=full_geojson, locations="code_region", featureidkey="properties.code",
+        color="score_median", range_color=(0, 100), color_continuous_scale=SEQUENTIELLE,
+        hover_name="nom_region",
+        hover_data={"code_region": True, "score_median": ":.1f", "communes_scorees": True,
+                    "score_q1": ":.1f", "score_q3": ":.1f"},
+        labels={"code_region": "Code région", "score_median": "Médiane communale (0–100)",
+                "communes_scorees": "Communes scorées", "score_q1": "Q1", "score_q3": "Q3"},
+        map_style="carto-positron", opacity=0.9,
+    )
+    if unscored:
+        codes = [str(feature.get("properties", {}).get("code", "")).zfill(2)
+                 for feature in unscored]
+        names = [str(feature.get("properties", {}).get("nom", code))
+                 for feature, code in zip(unscored, codes)]
+        fig.add_trace(go.Choroplethmap(
+            geojson={"type": "FeatureCollection", "features": unscored}, locations=codes,
+            featureidkey="properties.code", z=[0] * len(codes),
+            colorscale=[[0, "#cbd5e1"], [1, "#cbd5e1"]], zmin=0, zmax=1,
+            showscale=False, marker_opacity=0.9, marker_line_color="white", marker_line_width=0.5,
+            customdata=list(zip(names, codes)),
+            hovertemplate="<b>%{customdata[0]}</b><br>Code région : %{customdata[1]}<br>Score non calculé<extra></extra>",
+            name="Données insuffisantes",
+        ))
+        fig.data = (fig.data[-1], *fig.data[:-1])
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=0, b=0), height=510,
+        coloraxis=dict(cmin=0, cmax=100,
+                       colorbar=dict(title="Score médian<br>0–100", thickness=12, len=0.6)),
+    )
+    return fig
+
+
+def distribution_vulnerabilite(scores: pd.Series, seuil: float = 80) -> go.Figure:
+    values = scores.dropna()
+    distribution = pd.DataFrame({"score_vulnerabilite": values})
+    fig = px.histogram(distribution, x="score_vulnerabilite", nbins=24,
+                       color_discrete_sequence=[BLEU],
+                       labels={"score_vulnerabilite": "Indice exploratoire (0–100)", "count": "Communes"})
+    fig.add_vline(x=seuil, line_dash="dash", line_color=ORANGE, line_width=2,
+                  annotation_text=f"Seuil descriptif : {seuil:.0f}")
+    fig.update_xaxes(title="Indice exploratoire (0–100)", range=[0, 100])
+    fig.update_yaxes(title="Nombre de communes")
+    return mise_en_forme(fig, 360)
+
+
 # --------------------------------------------------------------------------- #
 # Historique
 # --------------------------------------------------------------------------- #
@@ -327,6 +472,56 @@ def barres_avant_apres(sim: dict) -> go.Figure:
                            hovertemplate="%{x} : %{y:.0f} €/an<extra></extra>"))
     fig.update_yaxes(title="€ par an", rangemode="tozero")
     return mise_en_forme(fig, 360)
+
+
+def courbe_choc_scenario(grid: pd.DataFrame, mode: str) -> go.Figure:
+    fig = go.Figure()
+    label = "Hausse du prix (%)" if mode == "percent" else "Hausse du prix (€/L)"
+    for column, name, color in (("gross_period_eur", "Surcoût brut sur la période", ORANGE),
+                                ("net_period_eur", "Reste à charge après aide", BLEU)):
+        fig.add_trace(go.Scatter(
+            x=grid["change_value"], y=grid[column], name=name, mode="lines",
+            line=dict(color=color, width=2.5),
+            hovertemplate=f"<b>{name}</b><br>%{{x:.1f}}<br>%{{y:,.0f}} €<extra></extra>",
+        ))
+    fig.update_xaxes(title=label)
+    fig.update_yaxes(title="Montant cumulé sur la durée choisie (€)", rangemode="tozero")
+    return mise_en_forme(fig, 390)
+
+
+def graphique_comparaison_scenarios(comparison: pd.DataFrame) -> go.Figure:
+    melted = comparison.melt(
+        id_vars="scenario_name", value_vars=["gross_period_eur", "net_period_eur"],
+        var_name="type_cout", value_name="montant_eur")
+    melted["type_cout"] = melted["type_cout"].map({
+        "gross_period_eur": "Surcoût brut", "net_period_eur": "Reste à charge"})
+    fig = px.bar(melted, x="scenario_name", y="montant_eur", color="type_cout", barmode="group",
+                 color_discrete_map={"Surcoût brut": ORANGE, "Reste à charge": BLEU},
+                 labels={"scenario_name": "Scénario", "montant_eur": "Coût sur la période (€)",
+                         "type_cout": "Mesure"},
+                 hover_data={"montant_eur": ":,.2f"})
+    fig.update_xaxes(title=None)
+    fig.update_yaxes(title="Coût sur la période (€)", rangemode="tozero")
+    return mise_en_forme(fig, 390)
+
+
+def carte_exposition_departements(departments: pd.DataFrame, geojson: dict) -> go.Figure:
+    fig = px.choropleth_map(
+        departments, geojson=geojson, locations="code_departement", featureidkey="properties.code",
+        color="exposition_pct", color_continuous_scale=SEQUENTIELLE,
+        hover_name="nom_departement",
+        hover_data={"code_departement": True, "exposition_pct": ":.2f", "communes": True},
+        labels={"code_departement": "Code département",
+                "exposition_pct": "Reste à charge annuel / niveau de vie médian (%)",
+                "communes": "Communes avec valeur"},
+        map_style="white-bg", zoom=CARTE_ZOOM, center=CARTE_CENTRE, opacity=0.88,
+    )
+    fig.update_traces(marker_line_width=0.4, marker_line_color="white")
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=0, b=0), height=560,
+        coloraxis_colorbar=dict(title="Reste à charge<br>/ niveau de vie (%)", thickness=12, len=0.6),
+    )
+    return fig
 
 
 # --------------------------------------------------------------------------- #

@@ -49,3 +49,18 @@ def test_atypiques_calcules_par_carburant():
 def test_id_station_reste_texte():
     df = pd.DataFrame({"id_station": ["0123"], "carburant": ["E10"], "prix_eur_litre": [2.0]})
     assert cleaning.nettoyer_prix(df)["id_station"].iloc[0] == "0123"
+
+
+def test_actualiser_fraicheur_recalcule_age_a_la_date_reference():
+    prices = pd.DataFrame({
+        "date_maj": pd.to_datetime(["2026-11-02 14:30", "2026-11-23 09:00", None, "2026-12-01 00:00"]),
+        "anciennete_jours": [0, 0, 0, 0],
+        "prix_perime": ["À jour"] * 4,
+    })
+
+    refreshed = cleaning.actualiser_fraicheur_prix(prices, "2026-11-30")
+
+    assert refreshed["anciennete_jours"].iloc[:2].tolist() == [28.0, 7.0]
+    assert refreshed["prix_perime"].tolist() == [
+        "Périmé (> 7 j)", "À jour", "Date inconnue", "Date future"]
+    assert prices["anciennete_jours"].tolist() == [0, 0, 0, 0]

@@ -5,23 +5,28 @@
 \`\`\`bash
 pip install -r requirements.txt
 pip install requests
-python scripts/import_datasets.py --sources communes revenus mobilite historique
+python scripts/import_datasets.py --sources communes regions revenus mobilite motorisation historique
 streamlit run essence.py
 \`\`\`
 
-Le script exige Internet. Il n'invente **aucune** donnée. Une source indisponible ou un schéma inattendu provoque une erreur explicite. L'application Streamlit existante et \`src/data_loader.py\` restent inchangés.
+Le script exige Internet. Il n'invente **aucune** donnée. Une source indisponible ou un schéma inattendu provoque une erreur explicite. `src/data_loader.py` lit les sources communales et les joint par code INSEE.
+
+À l’exécution, `src/data_loader.py` recalcule l’âge de chaque prix depuis `date_maj` dans `Europe/Paris`; les valeurs d’âge du CSV sont traitées comme périssables. L’instantané versionné va jusqu’au 02/11/2026 et n’a aucun relevé âgé de 7 jours ou moins au 30/11/2026. Un import de prix explicite est requis pour actualiser les fenêtres de fraîcheur.
 
 | Fichier produit | Origine | Année et remarque |
 |---|---|---|
 | \`dataset/insee/communes.geojson\` | [Etalab / contours administratifs 2026](https://etalab-datasets.geo.data.gouv.fr/2026/geojson/) | GeoJSON communes simplifié; \`properties.code\` |
 | \`dataset/insee/communes_revenus.csv\` | [INSEE Filosofi 2023](https://www.insee.fr/fr/statistiques/8984752) via API Melodi \`DS_FILOSOFI_CC\` | Niveau de vie médian / UC (\`MED_SL\`), pauvreté (\`PR_MD60\`), population via \`DS_POPULATIONS_HISTORIQUES\` |
 | \`dataset/insee/communes_mobilite.csv\` | [INSEE RP Activité des résidents 2022](https://www.insee.fr/fr/statistiques/8647006) | Somme des effectifs IRIS par commune (voiture / tous actifs occupés). **2022 et non 2023** |
+| `dataset/insee/communes_motorisation.csv` | [INSEE Logement 2023](https://www.insee.fr/fr/statistiques/8997194), Melodi `DS_RP_LOGEMENT_PRINC` | `CARS=C_GE1` / `CARS=_T`, `RP_MEASURE=DWELLINGS`, `OCS=DW_MAIN`; part des résidences principales avec au moins une voiture, géographie 01/01/2026 |
+| `dataset/insee/regions.geojson` | [Etalab / contours administratifs 2026](https://etalab-datasets.geo.data.gouv.fr/2026/geojson/) | 26 régions et territoires pour libeller les comparaisons régionales |
 | \`dataset/historique/prix_historique.csv\` | [État / archives prix carburants 2025–2026](https://www.prix-carburants.gouv.fr/rubrique/opendata/) | Prix hebdomadaire *reconstitué* d'un **panel échantillonné**, 5 stations par préfixe de département |
 
 ## Limitations à afficher dans l'interface et en soutenance
 
 - **Filosofi 2023** : \`revenu_median_uc\` est un *niveau de vie par unité de consommation*, **pas un revenu médian individuel ou par ménage**. Les communes soumises au secret statistique doivent garder leur valeur manquante. Couverture : métropole et La Réunion selon diffusion 2023; pas de données universelles pour tous les DOM. Certaines communes fusionnées/associées ne sont pas publiées séparément.
-- **Mobilité 2022** : géographie 2024 pour les IRIS, alors que Filosofi et les contours sont géographie 2026. La jointure par code INSEE peut manquer des communes et doit être auditée. Les données incluent les actifs qui vont au travail, pas tous les trajets, et n'identifient pas les ménages modestes automobilistes. La colonne \`taux_motorisation\` reste vide car absente de cette source.
+- **Mobilité 2022** : géographie 2024 pour les IRIS, alors que Filosofi, la motorisation et les contours sont géographie 2026. Les données de mobilité incluent les actifs qui vont au travail, pas tous les trajets, et n’identifient pas les ménages modestes automobilistes.
+- **Motorisation 2023** : le ratio est calculé comme `C_GE1 / _T × 100` sur les résidences principales. C’est un indicateur agrégé du recensement, pas le taux de ménages modestes possédant une voiture. Les valeurs indéfinies (dénominateur nul) restent manquantes. Les 34 858 codes importés s’alignent sur une partie des contours; les arrondissements municipaux et territoires absents de cette base gardent leurs valeurs manquantes.
 - **Historique** : panel échantillonné avec tirage déterministe par hash, 5 stations/zone si disponibles; **ce n'est pas une série exhaustive nationale**. Les instantanés du panel sont hebdomadaires, reconstruits à partir des derniers prix connus. Les dates \`date_maj\` sont les dates d'observation reconstituées, pas celles de changement de prix. La carte des prix instantanés utilise un autre panel; ne pas les comparer naïvement.
 - **Échantillonnage par code postal** : la Corse est groupée sous préfixe 20; le périmètre n'est pas calibré statistiquement sur la distribution de stations. Signaler toute variation de couverture des carburants et stations d'une semaine à l'autre.
 - **2027** : prix, distances et montants d'aide sont des hypothèses de simulation et pas une prévision officielle.
@@ -34,7 +39,7 @@ python -m pytest
 python - <<'PY'
 import pandas as pd
 from pathlib import Path
-for p in ('dataset/insee/communes_revenus.csv','dataset/insee/communes_mobilite.csv','dataset/historique/prix_historique.csv'):
+for p in ('dataset/insee/communes_revenus.csv','dataset/insee/communes_mobilite.csv','dataset/insee/communes_motorisation.csv','dataset/historique/prix_historique.csv'):
     d=pd.read_csv(p,sep=';',decimal=',',dtype={'code_insee':str,'id_station':str})
     print(p, d.shape, d.isna().sum().to_dict())
 PY
@@ -44,9 +49,7 @@ Comparer ensuite la couverture des codes commune entre les millésimes et vérif
 
 ## Améliorations restantes
 
-- Ajouter la motorisation des ménages issue d'une source INSEE logement harmonisée.
 - Migrer la mobilité vers les tableaux 2023 NAV2A/NAV2B uniquement après validation des codes des dimensions 2023.
-- Fournir dans l'interface une mention explicite « série hebdomadaire échantillonnée », et des informations sur le nombre de stations suivies.
-- Documenter dans \`AI_USAGE.md\` l'assistance IA à l'écriture des scripts et **vérifier** chaque source, chaque calcul et chaque résultat.
+- Évaluer une prévision nationale uniquement après obtention d'un historique plus long et d'un plan d'échantillonnage documenté; la vue actuelle publie des diagnostics et des chemins conditionnels, pas une prévision.
 
 Aucune estimation communale ne prouve qu'un ménage modeste précis achète de l'essence. Ce projet est un observatoire *exploratoire*, pas un système d'attribution d'aides.

@@ -101,6 +101,39 @@ def test_indice_sans_imputation():
     assert pd.isna(m.indice_vulnerabilite(c, {"taux_pauvrete": 1, "revenu_median_uc": 1}).iloc[1])
 
 
+def test_normalisation_reperage_national_garde_les_absences():
+    reference = pd.Series([0.0, 10.0, 20.0])
+    values = pd.Series([5.0, None, 15.0])
+    result = m.normaliser_min_max(values, sens=1, reference=reference)
+    assert result.iloc[0] == pytest.approx(0.25)
+    assert pd.isna(result.iloc[1])
+    assert result.iloc[2] == pytest.approx(0.75)
+
+
+def test_decomposer_indice_somme_contributions_et_complete_case():
+    data = pd.DataFrame({
+        "taux_pauvrete": [0.0, 10.0, 20.0, 30.0],
+        "revenu_median_uc": [40000.0, 30000.0, 20000.0, 10000.0],
+        "part_voiture_travail": [20.0, 40.0, 60.0, None],
+    })
+    weights = {"taux_pauvrete": 1, "revenu_median_uc": 1,
+               "part_voiture_travail": 1}
+    result = m.decomposer_indice_vulnerabilite(data, weights, reference=data.iloc[:3])
+    assert result["score_vulnerabilite"].iloc[:3].tolist() == pytest.approx([0, 50, 100])
+    assert pd.isna(result["score_vulnerabilite"].iloc[3])
+    contributions = [c for c in result if c.startswith("contribution_")]
+    assert result.loc[1, contributions].sum() == pytest.approx(50)
+
+
+def test_decomposer_indice_exige_minimum_et_poids_valides():
+    data = pd.DataFrame({"taux_pauvrete": [1, 2], "revenu_median_uc": [2, 1]})
+    with pytest.raises(ValueError, match="Au moins 3 indicateurs"):
+        m.decomposer_indice_vulnerabilite(data, {"taux_pauvrete": 1,
+                                                 "revenu_median_uc": 1})
+    with pytest.raises(ValueError, match="poids"):
+        m.decomposer_indice_vulnerabilite(data, {"taux_pauvrete": -1})
+
+
 def test_sensibilite():
     c = pd.DataFrame({"taux_pauvrete": range(20), "revenu_median_uc": range(20, 0, -1)})
     sens = m.sensibilite_classement(c, {"taux_pauvrete": 1, "revenu_median_uc": 1}, top_n=5)

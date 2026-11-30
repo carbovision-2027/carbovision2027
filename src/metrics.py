@@ -35,7 +35,7 @@ def filtrer(df: pd.DataFrame, carburants: str | list[str] | None = None,
         liste = [carburants] if isinstance(carburants, str) else list(carburants)
         d = d[d["carburant"].isin(liste)]
     if anciennete_max is not None:
-        d = d[d["anciennete_jours"] <= anciennete_max]
+        d = d[d["anciennete_jours"].between(0, anciennete_max)]
     if sans_autoroute:
         d = d[d["type_route"] != "Autoroute"]
     if exclure_atypiques and "prix_atypique" in d:
@@ -174,16 +174,70 @@ INDICATEURS_INDICE = {
     "taux_pauvrete": {"libelle": "Taux de pauvreté (%)", "sens": +1},
     "revenu_median_uc": {"libelle": "Revenu médian par UC (€/an)", "sens": -1},
     "part_voiture_travail": {"libelle": "Part des actifs allant travailler en voiture (%)", "sens": +1},
-    "taux_motorisation": {"libelle": "Ménages avec au moins une voiture (%)", "sens": +1},
+    "taux_motorisation": {"libelle": "Résidences principales avec au moins une voiture (%)", "sens": +1},
 }
 
 
-def normaliser_min_max(s: pd.Series, sens: int) -> pd.Series:
-    lo, hi = s.min(), s.max()
-    if pd.isna(lo) or hi == lo:
-        return pd.Series(np.nan if pd.isna(lo) else 0.5, index=s.index)
-    z = (s - lo) / (hi - lo)
-    return z if sens > 0 else 1 - z
+def normaliser_min_max(s: pd.Series, sens: int,
+                       reference: pd.Series | None = None) -> pd.Series:
+    """Normalize to [0, 1] against the supplied reference, retaining missing values."""
+    values = pd.to_numeric(s, errors="coerce")
+    ref = pd.to_numeric(reference if reference is not None else values, errors="coerce")
+    ref = ref[np.isfinite(ref)]
+    valid = np.isfinite(values)
+    out = pd.Series(np.nan, index=values.index, dtype="float64")
+    if ref.empty or not valid.any():
+        return out
+    lo, hi = ref.min(), ref.max()
+    if hi == lo:
+        out.loc[valid] = 0.5
+        return out
+    z = (values.loc[valid] - lo) / (hi - lo)
+    out.loc[valid] = z if sens > 0 else 1 - z
+    return out
+
+
+def decomposer_indice_vulnerabilite(
+        df: pd.DataFrame,
+        poids: dict[str, float],
+        reference: pd.DataFrame | None = None,
+        minimum_indicateurs: int = 3) -> pd.DataFrame:
+    """Return a 0-100 exploratory score and weighted component contributions.
+
+    Positive weights are normalized to sum to one. A score is available only for
+    complete cases across every selected indicator; no value is imputed. Min-max
+    bounds come from ``reference`` (the national comparison frame by default).
+    """
+    unknown = set(poids) - set(INDICATEURS_INDICE)
+    if unknown:
+        raise ValueError(f"Indicateurs inconnus: {', '.join(sorted(unknown))}")
+    active: dict[str, float] = {}
+    for key, raw_weight in poids.items():
+        weight = float(raw_weight)
+        if not np.isfinite(weight) or weight < 0:
+            raise ValueError("Les poids doivent être finis et positifs ou nuls")
+        if weight > 0:
+            if key not in df:
+                raise ValueError(f"Indicateur absent des données: {key}")
+            active[key] = weight
+    if len(active) < minimum_indicateurs:
+        raise ValueError(f"Au moins {minimum_indicateurs} indicateurs pondérés sont requis")
+
+    ref = reference if reference is not None else df
+    if not set(active) <= set(ref.columns):
+        raise ValueError("Le référentiel de normalisation ne contient pas tous les indicateurs")
+    total_weight = sum(active.values())
+    result = pd.DataFrame(index=df.index)
+    complete = pd.Series(True, index=df.index)
+    for key in active:
+        values = pd.to_numeric(df[key], errors="coerce")
+        complete &= np.isfinite(values)
+        normalized = normaliser_min_max(values, INDICATEURS_INDICE[key]["sens"], ref[key])
+        result[f"contribution_{key}"] = normalized * (active[key] / total_weight) * 100
+    result["score_vulnerabilite"] = result.filter(like="contribution_").sum(axis=1, min_count=len(active))
+    result.loc[~complete, :] = np.nan
+    result["indicateurs_retenus"] = len(active)
+    return result
 
 
 def indice_vulnerabilite(df: pd.DataFrame, poids: dict[str, float]) -> pd.Series:

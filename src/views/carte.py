@@ -52,7 +52,8 @@ def afficher() -> None:
         k[3].metric("Stations prises en compte", ui.nombre(d["id_station"].nunique()))
 
     st.plotly_chart(viz.carte_departements(par_dep, geojson, "ecart" if mode.startswith("Écart") else "prix",
-                                           code), width="stretch")
+                                           code), width="stretch",
+                    alt="Carte départementale du prix médian affiché ou de l’écart à la médiane nationale.")
     ui.note("Maille : département · Unité : €/L · Période : dernier prix connu de chaque station "
             f"(au plus tard le {df['date_maj'].max():%d/%m/%Y}). Une médiane départementale n'est pas "
             "un prix communal.")
@@ -62,7 +63,8 @@ def afficher() -> None:
     tableau = par_dep.sort_values("prix_median")[
         ["code_departement", "departement", "prix_median", "ecart_eur", "ecart_pct",
          "nb_stations", "iqr", "prix_min", "prix_max", "fiabilite"]]
-    st.dataframe(tableau, hide_index=True, width="stretch", height=420, column_config={
+    st.dataframe(tableau, hide_index=True, width="stretch", height=420,
+                 alt="Tableau triable des prix et effectifs par département.", column_config={
         "code_departement": "Code", "departement": "Département",
         "prix_median": st.column_config.NumberColumn("Médiane (€/L)", format="%.3f"),
         "ecart_eur": st.column_config.NumberColumn("Écart national (€/L)", format="%+.3f"),
@@ -79,7 +81,9 @@ def afficher() -> None:
         st.subheader(f"Stations — {noms[code]}")
         st.dataframe(d[d["code_departement"] == code].sort_values("prix_eur_litre")[
             ["ville", "adresse", "type_route", "prix_eur_litre", "date_maj", "prix_atypique"]],
-            hide_index=True, width="stretch", column_config={
+            hide_index=True, width="stretch",
+            alt="Prix affichés, type de route et date de mise à jour des stations du département sélectionné.",
+            column_config={
                 "ville": "Commune", "adresse": "Adresse", "type_route": "Type",
                 "prix_eur_litre": st.column_config.NumberColumn("Prix (€/L)", format="%.3f"),
                 "date_maj": st.column_config.DatetimeColumn("Mise à jour", format="DD/MM/YYYY HH:mm"),

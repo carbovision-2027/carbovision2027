@@ -3,6 +3,26 @@ import pytest
 from src import simulation as sim
 
 
+def _scenario(**overrides):
+    values = {
+        "name": "Crise sévère",
+        "fuel": "Gazole",
+        "baseline_price_eur_litre": 2.0,
+        "change_mode": "percent",
+        "change_value": 30.0,
+        "annual_distance_km": 12_000,
+        "consumption_l_100km": 6.0,
+        "duration_months": 12,
+        "annual_aid_eur": 100.0,
+        "annual_income_eur": 24_000.0,
+        "geographic_scope": "France entière",
+        "geographic_code": None,
+        "public_budget_eur": 100_000_000.0,
+    }
+    values.update(overrides)
+    return sim.FuelShockScenario(**values)
+
+
 def test_formule_surcout():
     # 12 000 km × 6 L/100 km = 720 L ; × 0,30 €/L = 216 €
     assert sim.surcout_annuel(12_000, 6, 0.30) == pytest.approx(216)
@@ -44,3 +64,57 @@ def test_grille_scenarios():
 def test_beneficiaires_finances():
     assert sim.beneficiaires_finances(1_000_000, 100) == 10_000
     assert sim.beneficiaires_finances(1_000, 0) == 0
+
+
+def test_scenario_calculations_use_consistent_period_and_annual_units():
+    result = sim.simuler_scenario(_scenario(duration_months=6))
+    assert result["new_price_eur_litre"] == pytest.approx(2.6)
+    assert result["period_litres"] == pytest.approx(360)
+    assert result["gross_period_eur"] == pytest.approx(216)
+    assert result["gross_monthly_eur"] == pytest.approx(36)
+    assert result["aid_period_eur"] == pytest.approx(50)
+    assert result["net_period_eur"] == pytest.approx(166)
+    assert result["net_annualized_eur"] == pytest.approx(332)
+    assert result["net_income_share_pct"] == pytest.approx(100 * 332 / 24_000)
+    assert result["compensation_rate"] == pytest.approx(50 / 216)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"change_value": 0},
+    {"annual_distance_km": 0},
+    {"consumption_l_100km": 0},
+])
+def test_scenario_zero_inputs_produce_zero_burden(overrides):
+    result = sim.simuler_scenario(_scenario(**overrides))
+    assert result["gross_period_eur"] == 0
+    assert result["net_period_eur"] == 0
+    assert result["compensation_rate"] == 0
+
+
+def test_scenario_aid_above_burden_is_capped_and_net_burden_is_zero():
+    result = sim.simuler_scenario(_scenario(annual_aid_eur=1_000))
+    assert result["net_period_eur"] == 0
+    assert result["net_annualized_eur"] == 0
+    assert result["compensation_rate"] == 1
+
+
+def test_scenario_allows_missing_income_and_requires_finite_valid_inputs():
+    result = sim.simuler_scenario(_scenario(annual_income_eur=None))
+    assert result["gross_income_share_pct"] is None
+    assert result["net_income_share_pct"] is None
+    with pytest.raises(ValueError, match="positif"):
+        sim.simuler_scenario(_scenario(annual_income_eur=0))
+    with pytest.raises(ValueError, match="finies"):
+        sim.simuler_scenario(_scenario(change_value=float("inf")))
+    with pytest.raises(ValueError, match="distance"):
+        sim.simuler_scenario(_scenario(annual_distance_km=-1))
+
+
+def test_scenario_serialization_and_comparison_are_reproducible():
+    first = _scenario()
+    restored = sim.fuel_scenario_from_dict(first.to_dict())
+    second = _scenario(name="Intervention ciblée", annual_aid_eur=300)
+    comparison = sim.comparer_scenarios([restored, second])
+    assert comparison["scenario_name"].tolist() == ["Crise sévère", "Intervention ciblée"]
+    assert comparison["net_period_eur"].tolist() == pytest.approx([332, 132])
+    assert comparison["public_budget_eur"].tolist() == [100_000_000, 100_000_000]

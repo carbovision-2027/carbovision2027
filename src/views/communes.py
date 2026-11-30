@@ -64,16 +64,19 @@ def afficher() -> None:
                 icon=":material/map:")
     else:
         st.plotly_chart(viz.carte_communes(sel, _sous_geojson(geo, set(sel["code_insee"])), var,
-                                           VARIABLES[var], centrer=True), width="stretch")
+                                           VARIABLES[var], centrer=True), width="stretch",
+                        alt="Carte communale de l’indicateur social sélectionné; les valeurs indisponibles restent sans couleur.")
         ui.note("Communes en gris clair ou absentes : valeur non diffusée (secret statistique).")
 
     c3, c4 = st.columns(2)
     with c3:
         st.subheader("Distribution")
-        st.plotly_chart(viz.histogramme_variable(sel, var, VARIABLES[var]), width="stretch")
+        st.plotly_chart(viz.histogramme_variable(sel, var, VARIABLES[var]), width="stretch",
+                        alt="Distribution communale de l’indicateur social sélectionné.")
     with c4:
         st.subheader("Par département")
-        st.plotly_chart(viz.boite_par_departement(sel, var, VARIABLES[var]), width="stretch")
+        st.plotly_chart(viz.boite_par_departement(sel, var, VARIABLES[var]), width="stretch",
+                        alt="Distribution de l’indicateur social sélectionné, par département.")
     rho = m.correlation_spearman(communes["revenu_median_uc"], communes["taux_pauvrete"])
     ui.note(f"Corrélation de rang revenu médian ↔ taux de pauvreté : ρ = {rho:.2f}".replace(".", ",")
             + ". Maille : commune · Indicateurs Filosofi observés en 2023 (pas d'estimation dans cette vue).")
@@ -89,7 +92,9 @@ def afficher() -> None:
     choix = st.multiselect("Communes à comparer (10 au plus)", list(libelles)[:500],
                            format_func=lambda c: f"{c} — {libelles[c]}", key="com_choix", max_selections=10)
     tableau = communes[communes["code_insee"].isin(choix)] if choix else res.head(200)
-    st.dataframe(tableau, hide_index=True, width="stretch", column_config={
+    st.dataframe(tableau, hide_index=True, width="stretch",
+                 alt="Tableau des indicateurs de revenu, pauvreté, mobilité et motorisation par commune.",
+                 column_config={
         "code_insee": "Code INSEE", "nom_commune": "Commune", "code_departement": "Dép.",
         "population": st.column_config.NumberColumn("Personnes (ménages fiscaux)", format="%d"),
         "nb_menages": st.column_config.NumberColumn("Ménages", format="%d"),

@@ -18,6 +18,7 @@ import streamlit as st
 from src.cleaning import (
     normaliser_code_departement,
     normaliser_code_insee,
+    actualiser_fraicheur_prix,
     nettoyer_prix,
     valider_colonnes,
 )
@@ -25,6 +26,7 @@ from src.cleaning import (
 RACINE = Path(__file__).resolve().parent.parent
 DATASET = RACINE / "dataset"
 GEOJSON_DEP = RACINE / "dep.geojson"
+GEOJSON_REG = DATASET / "insee" / "regions.geojson"
 
 CSV_OPTS = {"sep": ";", "decimal": ",", "encoding": "utf-8"}
 
@@ -69,7 +71,7 @@ SOURCES_OPTIONNELLES: dict[str, dict] = {
         "exemple": "code_insee;nom_commune;code_departement;population;nb_menages;revenu_median_uc;taux_pauvrete;annee",
     },
     "mobilite": {
-        "titre": "Mobilité domicile-travail et motorisation par commune (INSEE RP)",
+        "titre": "Mobilité domicile-travail par commune (INSEE RP)",
         "fichier": "dataset/insee/communes_mobilite.csv",
         "source": "INSEE — Recensement de la population 2022, activité des résidents : tableaux IRIS "
                   "agrégés à la commune pour la part des actifs allant travailler en voiture.",
@@ -77,10 +79,25 @@ SOURCES_OPTIONNELLES: dict[str, dict] = {
             "code_insee": "Code officiel géographique de la commune, 5 caractères",
             "actifs_occupes": "Nombre d'actifs occupés de 15 ans ou plus",
             "part_voiture_travail": "Part des actifs utilisant voiture/camion/fourgonnette pour aller travailler (%)",
-            "taux_motorisation": "Part des ménages disposant d'au moins une voiture (%) — vide dans le fichier actuel",
             "annee": "Millésime du recensement (2022 dans le dépôt)",
         },
-        "exemple": "code_insee;actifs_occupes;part_voiture_travail;taux_motorisation;annee",
+        "exemple": "code_insee;actifs_occupes;part_voiture_travail;annee",
+    },
+    "motorisation": {
+        "titre": "Équipement automobile des résidences principales (INSEE RP)",
+        "fichier": "dataset/insee/communes_motorisation.csv",
+        "source": "INSEE — Recensement de la population 2023, base Logement - principaux indicateurs "
+                  "(DS_RP_LOGEMENT_PRINC), géographie au 01/01/2026. Part des résidences principales "
+                  "avec au moins une voiture; millésime distinct de la mobilité domicile-travail.",
+        "colonnes": {
+            "code_insee": "Code officiel géographique de la commune, 5 caractères",
+            "residences_principales": "Effectif INSEE estimé des résidences principales",
+            "residences_principales_avec_voiture": "Effectif INSEE estimé avec au moins une voiture",
+            "taux_motorisation": "Part des résidences principales avec au moins une voiture (%)",
+            "annee_motorisation": "Millésime RP logement (2023 dans le dépôt)",
+        },
+        "exemple": "code_insee;residences_principales;residences_principales_avec_voiture;"
+                   "taux_motorisation;annee_motorisation",
     },
     "communes_geojson": {
         "titre": "Contours des communes (GeoJSON)",
@@ -96,6 +113,9 @@ COLONNES_REQUISES_OPTION = {
     "communes": ["code_insee", "nom_commune", "code_departement", "population",
                  "revenu_median_uc", "taux_pauvrete"],
     "mobilite": ["code_insee", "part_voiture_travail"],
+    "motorisation": ["code_insee", "residences_principales",
+                     "residences_principales_avec_voiture", "taux_motorisation",
+                     "annee_motorisation"],
 }
 
 
@@ -109,7 +129,7 @@ def lire_prix(chemin: Path | str) -> pd.DataFrame:
     if manquantes:
         raise ValueError(f"prix.csv : colonnes manquantes {manquantes}")
     df["date_maj"] = pd.to_datetime(df["date_maj"], errors="coerce")
-    return nettoyer_prix(df)
+    return actualiser_fraicheur_prix(nettoyer_prix(df))
 
 
 def lire_stations(chemin: Path | str) -> pd.DataFrame:
@@ -159,9 +179,22 @@ def lire_source_optionnelle(nom: str, racine: Path | None = None) -> tuple[pd.Da
         df["date_maj"] = pd.to_datetime(df["date_maj"], errors="coerce")
         df = nettoyer_prix(df)
     for col in ("population", "nb_menages", "revenu_median_uc", "taux_pauvrete", "actifs_occupes",
-                "part_voiture_travail", "taux_motorisation"):
+                "part_voiture_travail", "taux_motorisation", "residences_principales",
+                "residences_principales_avec_voiture", "annee_motorisation"):
         if col in df:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+    if nom == "motorisation":
+        if df["code_insee"].duplicated().any():
+            return None, ["Codes INSEE dupliqués dans la source motorisation"]
+        rate = df["taux_motorisation"]
+        if (~rate.dropna().between(0, 100)).any():
+            return None, ["Taux de motorisation hors de l'intervalle 0–100 %"]
+        if {"residences_principales", "residences_principales_avec_voiture"} <= set(df.columns):
+            den = df["residences_principales"]
+            num = df["residences_principales_avec_voiture"]
+            invalid = num.notna() & den.notna() & ((num < 0) | (den < 0) | (num > den + 1e-6))
+            if invalid.any():
+                return None, ["Effectifs motorisation incohérents"]
     return df, []
 
 
@@ -169,10 +202,30 @@ def geojson_communes_present(racine: Path | None = None) -> bool:
     return ((racine or RACINE) / SOURCES_OPTIONNELLES["communes_geojson"]["fichier"]).exists()
 
 
+def fusionner_communes_sources(communes: pd.DataFrame,
+                               mobilite: pd.DataFrame | None,
+                               motorisation: pd.DataFrame | None) -> pd.DataFrame:
+    """Left-join public indicators by COG code and preserve unavailable values."""
+    result = communes.copy()
+    if mobilite is not None:
+        cols = [c for c in ("code_insee", "actifs_occupes", "part_voiture_travail")
+                if c in mobilite]
+        result = result.merge(mobilite[cols], on="code_insee", how="left", validate="one_to_one")
+    if motorisation is not None:
+        cols = [c for c in ("code_insee", "residences_principales",
+                            "residences_principales_avec_voiture", "taux_motorisation",
+                            "annee_motorisation") if c in motorisation]
+        result = result.merge(motorisation[cols], on="code_insee", how="left", validate="one_to_one")
+    for col in ("taux_motorisation", "annee_motorisation"):
+        if col not in result:
+            result[col] = float("nan")
+    return result
+
+
 # --------------------------------------------------------------------------- #
 # Versions mises en cache pour l'application
 # --------------------------------------------------------------------------- #
-@st.cache_data(show_spinner="Chargement des prix et des stations…")
+@st.cache_data(ttl=3600, show_spinner="Chargement des prix et des stations…")
 def charger_prix_stations() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     prix = lire_prix(DATASET / "prix.csv")
     stations = lire_stations(DATASET / "stations.csv")
@@ -192,6 +245,13 @@ def charger_geojson_communes() -> dict | None:
 
 
 @st.cache_data
+def charger_geojson_regions() -> dict | None:
+    if not GEOJSON_REG.exists():
+        return None
+    return lire_geojson(GEOJSON_REG)
+
+
+@st.cache_data
 def charger_source(nom: str) -> tuple[pd.DataFrame | None, list[str]]:
     return lire_source_optionnelle(nom)
 
@@ -207,11 +267,8 @@ def _communes_completes() -> tuple[pd.DataFrame | None, list[str]]:
     if communes is None:
         return None, pb
     mobilite, pb_mob = charger_source("mobilite")
-    if mobilite is not None:
-        cols = [c for c in ("code_insee", "actifs_occupes", "part_voiture_travail",
-                            "taux_motorisation") if c in mobilite]
-        communes = communes.merge(mobilite[cols], on="code_insee", how="left",
-                                  validate="one_to_one")
-    return communes, pb + pb_mob
+    motorisation, pb_motorisation = charger_source("motorisation")
+    communes = fusionner_communes_sources(communes, mobilite, motorisation)
+    return communes, pb + pb_mob + pb_motorisation
 
 

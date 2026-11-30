@@ -61,6 +61,27 @@ def nettoyer_prix(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def actualiser_fraicheur_prix(df: pd.DataFrame,
+                              date_reference: pd.Timestamp | str | None = None) -> pd.DataFrame:
+    """Recalculate age and freshness labels at read time, not at file creation time."""
+    out = df.copy()
+    if date_reference is None:
+        reference = pd.Timestamp.now(tz="Europe/Paris").normalize().tz_localize(None)
+    else:
+        reference = pd.Timestamp(date_reference).normalize()
+        if reference.tz is not None:
+            reference = reference.tz_convert("Europe/Paris").tz_localize(None)
+    dates = pd.to_datetime(out["date_maj"], errors="coerce").dt.normalize()
+    ages = (reference - dates).dt.days.astype("float64")
+    out["anciennete_jours"] = ages
+    status = pd.Series("Date inconnue", index=out.index, dtype="string")
+    status.loc[ages < 0] = "Date future"
+    status.loc[ages.between(0, 7)] = "À jour"
+    status.loc[ages > 7] = "Périmé (> 7 j)"
+    out["prix_perime"] = status
+    return out
+
+
 def rapport_qualite(prix_brut: pd.DataFrame, prix: pd.DataFrame, stations: pd.DataFrame,
                     codes_geojson: set[str]) -> pd.DataFrame:
     """Tableau des contrôles de qualité : contrôle, résultat, statut."""
@@ -96,7 +117,13 @@ def rapport_qualite(prix_brut: pd.DataFrame, prix: pd.DataFrame, stations: pd.Da
     dom = sorted(c for c in codes if c in CODES_OUTRE_MER)
     ajout("Départements d'outre-mer", ", ".join(dom) or "absents du jeu de données et du GeoJSON", bool(dom))
     if "anciennete_jours" in prix and "prix_perime" in prix:
-        incoherents = int(((prix["anciennete_jours"] > 7) != (prix["prix_perime"] != "À jour")).sum())
+        age = prix["anciennete_jours"]
+        status = prix["prix_perime"]
+        attendu = pd.Series("Date inconnue", index=prix.index, dtype="string")
+        attendu.loc[age < 0] = "Date future"
+        attendu.loc[age.between(0, 7)] = "À jour"
+        attendu.loc[age > 7] = "Périmé (> 7 j)"
+        incoherents = int((status.astype("string") != attendu).sum())
         ajout("Cohérence « ancienneté > 7 j » ↔ « Périmé »", f"{incoherents} incohérence(s)", incoherents == 0)
     return pd.DataFrame(lignes, columns=["Contrôle", "Résultat", "Statut"])
 

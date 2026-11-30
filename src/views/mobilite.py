@@ -60,7 +60,8 @@ def afficher() -> None:
     paire = sel.dropna(subset=[x])
     rho = m.correlation_spearman(paire[x], paire["part_voiture_travail"])
     st.plotly_chart(viz.nuage_communes(paire, x, "part_voiture_travail", axes[x],
-                                       "Actifs allant travailler en voiture (%)", choix, rho), width="stretch")
+                                       "Actifs allant travailler en voiture (%)", choix, rho), width="stretch",
+                    alt="Nuage de communes comparant l’indicateur social choisi et la part des actifs allant travailler en voiture.")
     ui.note(f"{ui.nombre(len(paire))} communes. Chaque point est une commune. "
             + ("Le taux de pauvreté n'est diffusé que pour les communes assez peuplées : ce nuage "
                "sous-représente les communes rurales, souvent les plus dépendantes de la voiture. "
@@ -72,16 +73,17 @@ def afficher() -> None:
     with c1:
         st.subheader("Distribution de la part voiture")
         st.plotly_chart(viz.histogramme_variable(sel, "part_voiture_travail", "Part voiture (%)"),
-                        width="stretch")
+                        width="stretch", alt="Distribution communale de la part des actifs allant travailler en voiture.")
     with c2:
         st.subheader("Par département")
         st.plotly_chart(viz.boite_par_departement(sel, "part_voiture_travail", "Part voiture (%)"),
-                        width="stretch")
+                        width="stretch", alt="Distribution départementale de la part des actifs allant travailler en voiture.")
 
     st.subheader("Tableau multicritère")
     cols = [c for c in ["code_insee", "nom_commune", "code_departement", "population", "revenu_median_uc",
                         "taux_pauvrete", "part_voiture_travail", "taux_motorisation"] if c in sel]
     tableau = sel[sel["code_insee"].isin(choix)] if choix else sel
     st.dataframe(tableau[cols].sort_values("taux_pauvrete", ascending=False), hide_index=True,
-                 width="stretch", height=420)
+                 width="stretch", height=420,
+                 alt="Tableau multicritère des indicateurs de revenu, pauvreté, mobilité et motorisation par commune.")
     ui.telecharger_csv(tableau[cols], "communes_mobilite.csv", cle="dl_mob")

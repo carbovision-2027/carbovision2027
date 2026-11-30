@@ -21,6 +21,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "dataset"
 GEO_URL = "https://etalab-datasets.geo.data.gouv.fr/2026/geojson/communes-1000m.geojson"
+GEO_REG_URL = "https://etalab-datasets.geo.data.gouv.fr/2026/geojson/regions-1000m.geojson"
 MOB_URL = "https://www.insee.fr/fr/statistiques/fichier/8647006/base-ic-activite-residents-2022_csv.zip"
 API_URL = "https://api.insee.fr/melodi/data/"
 FUEL_URLS = ["https://donnees.roulez-eco.fr/opendata/annee/2025",
@@ -77,14 +78,36 @@ def communes():
     print(f"OK: {dest.relative_to(ROOT)} — {len(feats)} communes")
 
 
+def regions():
+    """Import official 2026 region contours used for comparison and map labels."""
+    raw = telecharger(GEO_REG_URL)
+    data = json.loads(raw)
+    features = data.get("features", [])
+    codes = [f.get("properties", {}).get("code") for f in features]
+    names = [f.get("properties", {}).get("nom") for f in features]
+    if data.get("type") != "FeatureCollection" or len(features) < 20:
+        raise ValueError("GeoJSON régional insuffisant ou non conforme")
+    if None in codes or None in names or len(codes) != len(set(codes)):
+        raise ValueError("Codes ou noms de région manquants/dupliqués")
+    dest = DATA / "insee/regions.geojson"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(raw)
+    print(f"OK: {dest.relative_to(ROOT)} — {len(features)} régions/territoires")
+
+
 def melodi(dataset, dimension, code):
-    r = HTTP.get(API_URL + dataset,
-                 params={"GEO": "COM", dimension: code,
-                         "TIME_PERIOD": 2023, "maxResult": 40000}, timeout=180)
+    return melodi_series(dataset, {"GEO": "COM", dimension: code,
+                                  "TIME_PERIOD": 2023, "maxResult": 40000})
+
+
+def melodi_series(dataset, params, minimum=1000):
+    """Fetch one unambiguous Melodi slice as a code-INSEE-indexed Series."""
+    r = HTTP.get(API_URL + dataset, params=params, timeout=180)
     r.raise_for_status()
     items = r.json().get("observations", [])
-    if not items or len(items) >= 40000:
-        raise ValueError(f"Réponse Melodi vide ou tronquée: {dataset}/{code}")
+    limit = int(params.get("maxResult", 40000))
+    if not items or len(items) >= limit:
+        raise ValueError(f"Réponse Melodi vide ou potentiellement tronquée: {dataset}")
     vals = {}
     for obs in items:
         try:
@@ -92,11 +115,48 @@ def melodi(dataset, dimension, code):
         except (KeyError, ValueError):
             continue
         val = obs.get("measures", {}).get("OBS_VALUE_NIVEAU", {}).get("value")
+        if geo in vals:
+            raise ValueError(f"Plusieurs observations pour une commune dans {dataset}: {geo}")
         vals[geo] = pd.to_numeric(val, errors="coerce")
-    if len(vals) < 1000:
-        raise ValueError("Couverture insuffisante pour " + dataset + " " + code)
-    print("INSEE/Melodi:", dataset, code, len(vals), "communes")
+    if len(vals) < minimum:
+        raise ValueError(f"Couverture insuffisante pour {dataset}: {len(vals)} communes")
+    print("INSEE/Melodi:", dataset, len(vals), "communes")
     return pd.Series(vals, dtype="float64")
+
+
+def calculer_motorisation(avec_voiture: pd.Series,
+                          residences_principales: pd.Series) -> pd.DataFrame:
+    """Derive the RP2023 share of main residences with at least one car."""
+    if avec_voiture.index.has_duplicates or residences_principales.index.has_duplicates:
+        raise ValueError("Codes INSEE dupliqués dans les séries de motorisation")
+    d = pd.concat([residences_principales.rename("residences_principales"),
+                   avec_voiture.rename("residences_principales_avec_voiture")], axis=1)
+    den = d["residences_principales"]
+    num = d["residences_principales_avec_voiture"]
+    invalid = num.notna() & den.notna() & ((num < 0) | (den < 0) | (num > den + 1e-6))
+    if invalid.any():
+        raise ValueError("Effectif avec voiture incohérent avec le total des résidences principales")
+    # The API publishes rounded estimates; clamp floating-point dust at 100 after validation.
+    d["taux_motorisation"] = (100 * num / den.where(den > 0)).clip(lower=0, upper=100)
+    d.loc[~d["taux_motorisation"].between(0, 100), "taux_motorisation"] = float("nan")
+    d["annee_motorisation"] = 2023
+    d.index.name = "code_insee"
+    return d.reset_index()
+
+
+def motorisation():
+    """Import RP2023 household car equipment on the aligned commune geography."""
+    dimensions = {"GEO": "COM", "TIME_PERIOD": 2023, "RP_MEASURE": "DWELLINGS",
+                  "OCS": "DW_MAIN", "BUILD_END": "_T", "NRG_SRC": "_T",
+                  "TDW": "_T", "TSH": "_T", "CARPARK": "_T", "NOR": "_T",
+                  "L_STAY": "_T", "maxResult": 40000}
+    dataset = "DS_RP_LOGEMENT_PRINC"
+    avec_voiture = melodi_series(dataset, {**dimensions, "CARS": "C_GE1"}, minimum=30000)
+    total = melodi_series(dataset, {**dimensions, "CARS": "_T"}, minimum=30000)
+    out = calculer_motorisation(avec_voiture, total)
+    if out["taux_motorisation"].notna().sum() < 30000:
+        raise ValueError("Couverture RP2023 insuffisante pour la motorisation communale")
+    exporter(out, "insee/communes_motorisation.csv")
 
 
 def revenus():
@@ -156,10 +216,9 @@ def mobilite():
     g["part_voiture_travail"] = (100 * g["C22_ACTOCC15P_VOIT"]
                                   / g["actifs_occupes"].where(g["actifs_occupes"] > 0))
     g.loc[~g["part_voiture_travail"].between(0, 100), "part_voiture_travail"] = float("nan")
-    g["taux_motorisation"] = float("nan")  # non disponible dans ce jeu
     g["annee"] = 2022
     out = g[["code_insee", "actifs_occupes", "part_voiture_travail",
-             "taux_motorisation", "annee"]]
+             "annee"]]
     if out.part_voiture_travail.notna().sum() < 25000:
         raise ValueError("Couverture mobilité insuffisante (IRIS/communes)")
     exporter(out, "insee/communes_mobilite.csv")
@@ -240,8 +299,8 @@ def historique():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", nargs="+",
-                        choices=["communes", "revenus", "mobilite", "historique"],
-                        default=["communes", "revenus", "mobilite", "historique"])
+                        choices=["communes", "regions", "revenus", "mobilite", "motorisation", "historique"],
+                        default=["communes", "regions", "revenus", "mobilite", "motorisation", "historique"])
     args = parser.parse_args()
     for source in args.sources:
         print("\n===", source, "===", flush=True)

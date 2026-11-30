@@ -1,89 +1,60 @@
-# CARBOVISION Implementation Progress
+# CARBOVISION 2027 — Implementation progress
 
-Updated: 2026-11-30
+Last updated: 2026-11-30
+Branch: `codex/p0-budget-allocation`
 
-## Current phase
+## Current status
 
-P0 — public budget allocation vertical slice, on branch `codex/p0-budget-allocation`.
+The requested local-first decision-support prototype is implemented and its mandatory dashboard-to-report scenario has been exercised in a live browser. The work remains on the existing feature branch. GitHub read-only review found no open repository issues or pull requests. No remote workflow, dataset refresh, deployment, or push was run.
 
-## Completed before this slice
+## Delivered
 
-- Project-local agent skills and root `AGENTS.md` are present under `.agents/skills/` and at the repository root.
-- The initial Streamlit app had eight working pages: dashboard, department map, price analysis, historical-data diagnostic, communes, mobility, simulator, and Decision Lab. The allocation slice adds a ninth.
-- Baseline `python -m pytest -q`: **36 passed** (14.55 seconds).
-- Streamlit 1.67.0 starts on Python 3.14.6. All eight original routes rendered in Chrome DevTools at desktop size before changes.
-- GitHub connector reported no open issues or pull requests for `carbovision-2027/carbovision2027`.
+- Audited the repository, public datasets, dependencies, tests, and agent setup. Installed the selected external and project-specific skills under `.agents/skills/`; pinned sources, licenses, and prerequisites are recorded in `docs/agent-skills-inventory.md`.
+- Applied the relevant project skills for data contracts, vulnerability interpretation, budget allocation, scenario calculations, deterministic copilot behavior, and QA. Used the Streamlit and UI/UX guidance for the interface, Playwright/browser guidance for route and scenario checks, and PDF/scientific-writing guidance for the local decision report. GeoPandas and inferential/modeling packages were not added because this implementation uses the existing GeoJSON/Pandas/Plotly stack and the price series does not support a defensible 2027 forecast.
+- Added the official RP2023 motorization import as a separate source contract, retained leading-zero identifiers, added 2026 regional contours, and documented provenance and missingness.
+- Reworked the executive dashboard and created vulnerability, simulator, territorial allocation, decision laboratory, forecast diagnostics, and deterministic Copilot views while retaining the Streamlit/Python architecture. Translated the remaining English page titles into French.
+- Implemented pure, tested score preparation, fuel-shock calculations, allocation objectives and constraints, budget reconciliation, baseline/strategy comparisons, fairness summaries, and weight sensitivity.
+- Added a local deterministic Copilot with schema-validated allowlisted tools and safe unsupported-question behavior. It does not call an LLM or read API credentials.
+- Added a local ReportLab decision report with scenario assumptions, commune profile, allocation, fairness, sensitivity, source links, and limitations. The report fits two A4 pages in the verified crisis flow.
+- Set `browser.gatherUsageStats = false` in `.streamlit/config.toml`. A later live-browser trace still observed a Streamlit `viewReport` POST to a Fivetran endpoint. The inspected request contained browser, app, session, machine, and route metadata, with no project/scenario values or credentials. The setting does not establish network-free browser operation; strict offline use needs a separate telemetry-control review.
+- Preserved the checked-in fuel-price snapshot. As of 2026-11-30 its latest row is 2026-11-02, so the interface reports a 28-day-old snapshot.
 
-## Audit findings
+## Verification results
 
-- Existing architecture is modular: `essence.py`, `src/views/`, `src/ui.py`, `src/visualizations.py`, pure `src/metrics.py` and `src/simulation.py`, and `src/data_loader.py`.
-- Checked-in commune income data has 35,014 rows (Filosofi 2023); 30,794 median-income values and 5,242 poverty-rate values are present. Poverty suppression/missingness is substantial and is not imputed.
-- Checked-in mobility data has 34,960 rows (RP 2022); car-use share is missing in 246 rows and `taux_motorisation` is entirely missing.
-- Commune boundaries are 2026. Mobility uses IRIS geography 2024 aggregated to commune; observed income and mobility vintages/geographies differ.
-- For the three available indicators used in the first slice, a complete-case group exists. The existing min-max index is exploratory and uses the comparison population as its normalization reference.
-- Existing visible labels that claimed Filosofi/RP 2021 and 2024 boundaries conflicted with source docs and checked-in `annee` values; affected views and README labels were corrected to the actual vintages.
-- There is no allocation engine, beneficiary count by commune, individual eligibility field, or observed aid outcome. The first allocation feature must use a clearly labeled territorial planning proxy and cannot estimate recipient counts or real-world burden reduction.
-- SciPy 1.18.0 is installed locally but is not declared in `requirements.txt`. The first allocation formulation is separable, concave, and has only one shared budget constraint plus independent bounds; a deterministic water-filling solution avoids adding an undeclared solver dependency.
-- Browser inspection found non-blocking 404s for `/_stcore/health` and `/_stcore/host-config` under some directly opened nested route URLs. All route content ultimately rendered; the requests need confirmation in a normal deployment/browser path before treating them as an app defect.
-- A dashboard screenshot was visually captured in the browser tool, but the tool denied saving it into the configured workspace. The visual review was therefore inspected inline and not committed as an artifact.
+- `python -X utf8 -m pytest -q`: **86 passed**.
+- `python -m pip check`: no broken requirements.
+- `python -m streamlit config show`: confirms `gatherUsageStats = false` from the project config.
+- `git diff --check`: passed; Git emitted only working-copy LF-to-CRLF notices for existing Windows line-ending settings.
+- After the lazy-page-import change, all 12 routes were opened in live Chrome and each displayed its page heading without an app-level exception. `AppTest` rendered the dashboard without an exception; its `switch_page` API cannot navigate callable `st.Page` entries because those pages have no script path, so route coverage comes from the live browser check.
+- The vulnerability page was visually inspected at emulated 390×844 mobile, 1366×768 laptop, and 1920×1080 desktop viewports. It retained its heading and had no document-level horizontal overflow. The browser accessibility inspector still reports Streamlit form-control label/autocomplete notices; controls expose accessible names in the accessibility tree and should receive a dedicated audit before a public deployment.
+- Live Chrome flow: selected Baby (INSEE 77015), configured the severe 30% Gazole shock (baseline €2.25/L; 12,000 km/year; 6.5 L/100 km; 12 months), transmitted the €100 million public-budget assumption, ran the 100-commune allocation, compared five strategies, opened weight sensitivity, and obtained a deterministic budget/fairness explanation with six variants. The generated report was downloaded and visually reviewed on both pages.
+- The verified session showed €526.50 annual gross modeled shock, €100 million allocated, €0 unallocated, 100/100 candidate communes funded, 4.2% maximum observed budget share, and commune-level Gini 0.498. These are scenario outputs, not household costs or recipient counts.
+- The final browser-generated PDF is `C:\Users\hamza\Downloads\carbovision_rapport_decision (4).pdf`; `pypdf` confirmed 2 pages and source/assumption/allocation text, and Chrome's built-in PDF viewer was used for visual review.
 
-## Skills used for this slice
+## Local performance measurements
 
-- `carbovision-data-engineering`: checked the actual CSV contracts, identifiers, vintages, and source documentation.
-- `exploratory-data-analysis`: profiled row counts, coverage, missingness, and indicator availability from local public data only.
-- `carbovision-vulnerability-modeling`: retained the existing min-max score as an exploratory baseline and documented its reference population and ecological limits.
-- `carbovision-budget-optimization`: formulated the objective, constraints, feasibility logic, budget accounting, baselines, and fairness diagnostics before UI work.
-- `carbovision-economic-simulation`: kept hypothetical scenario values distinct from observed household outcomes.
-- `developing-with-streamlit`: confirmed the installed Streamlit skill route against Streamlit 1.67.0 and followed the existing multipage architecture.
-- `ui-ux-pro-max`: applied its data-dense dashboard guidance and accessible control principles; Streamlit remains the implementation authority.
-- `scientific-visualization`: applied explicit units, missing-data treatment, color-plus-label encoding, and accessible figure checks.
-- `scientific-critical-thinking` and `scientific-writing`: bounded policy claims to the ecological data and recorded evidence, assumptions, and limitations.
-- `carbovision-quality-assurance` and `playwright`/browser DevTools: mapped requirements to pure tests and real browser checks.
+Measurements used the same Python 3.14.6 environment and checked-in data, comparing baseline commit `f03d278` with the current lazy-page-import implementation. These are local samples, not service-level objectives.
 
-## Decisions
+| Measure | Baseline | Current | Notes |
+|---|---:|---:|---|
+| Streamlit server ready | 2.820 s | 2.759 s | Loopback health ready; root returned HTTP 200. |
+| First dashboard `AppTest` render | 2.017 s | 3.386 s | No uncaught exceptions; current render includes the expanded dashboard and source joins. |
+| Sampled `AppTest` process RSS after render | 206.7 MiB | 241.8 MiB | Current application uses about 35 MiB more in this sample. |
+| Warm price and commune data calls | n/a | 10 ms / 8 ms | Cache-warm calls; commune data includes the new motorization join. |
+| Score preparation / 100-commune allocation | 12 ms / 17 ms | 19 ms / 16 ms | Deterministic calculations remain small relative to page/data loading. |
 
-- No dataset refresh, hosted workflow, external LLM, paid API, or new geospatial package is needed for this slice.
-- The optimizer will allocate only hypothetical territorial envelopes. Its cap is a user-selected euro-per-resident planning ceiling; it is not an observed household aid amount or a beneficiary count.
-- The comparison objective is a priority-weighted concave utility of allocations. Report it as a modeled allocation objective, never as estimated euros of fuel burden reduced.
-- Custom scoring uses observed poverty, inverse median living standard per consumption unit, and commute-by-car share. Rows missing any positively weighted field remain unavailable; suppressed values are not imputed.
+The lazy route wrapper improved the expanded dashboard render from 3.574 s to 3.386 s and sampled RSS from 248.5 MiB to 241.8 MiB versus the eager-import implementation. Further memory reduction may be useful for constrained hosting, but should be measured against the full browser flow and data coverage.
 
-## Completed in this slice
+## Scientific limits and known prerequisites
 
-- Added `src/optimization.py` with complete-case normalized territorial priorities, deterministic water-filling for the concave objective, explicit floors/caps, infeasibility checks, cent-level budget reconciliation, strategy baselines, allocation Gini, and ±20% weight sensitivity.
-- Added 14 focused synthetic tests covering directions and missingness, determinism, caps/floors, infeasibility, unused budgets, budget conservation, objective comparison, index alignment, and weight sensitivity.
-- Added the French `/optimisation-aides` Streamlit page, a local subset commune choropleth with department outlines, candidate search, scenario diagnostics, and reproducible CSV/JSON exports. The strategy chart labels each strategy's own objective result.
-- Corrected visible source vintages and data availability labels to Filosofi 2023, RP 2022, IRIS 2024, and commune boundaries 2026; kept missing poverty and motorization values missing.
-- Added the route and documented the nine-page application and the new allocation module in the README.
+- The vulnerability score is exploratory and ecological. Communal indicators cannot establish individual circumstances, eligibility, or causal effects. Suppressed poverty values remain missing.
+- The allocation is a territorial-envelope prototype, not a beneficiary model or estimate of avoided household spending. Population is used only as a reference denominator for a user-selected cap.
+- The historical fuel data is a sampled weekly station panel and does not support a national 2027 forecast. The forecast view reports backtests and conditional scenario paths, not forecasts.
+- Fuel, distance, consumption, aid, and 2027 public budget values are explicit scenario assumptions. The checked-in price snapshot was not refreshed.
+- The assistant is deterministic and local; no model, paid service, or credential is configured. Application code has no explicit Fivetran request path, but the live Streamlit browser emitted the metadata-only `viewReport` request noted above. External CI and deployment checks were intentionally not run.
+- ReportLab is declared as the only new runtime dependency. Poppler, `pdfplumber`, and Kaleido remain absent. Chrome provided the PDF render check; Plotly static export and hosted browser CI were not tested.
+- Directly loading a nested Streamlit route can produce route-prefixed `/_stcore/health` and `host-config` 404 probes before the root service endpoints return 200. In-app navigation and all tested views work; no display failure was observed.
 
-## Next implementation steps after this slice
+## Next step
 
-1. Build an executive dashboard with commune coverage, data freshness, verified KPIs, and a data-grounded summary.
-2. Add a vulnerability intelligence map with search/drill-down, explicit index contributions, and sensitivity against the current score.
-3. Extend the simulator only where formulas, units, and scenario assumptions remain traceable; connect simulator scenarios to budget configuration.
-4. Expand Decision Lab, then deterministic no-key assistant and PDF reports after their analytical schemas stabilize.
-5. Assess the historical panel for forecast suitability. If it cannot validate a forecast, retain scenario projections and do not label them predictions.
-6. Add full end-to-end browser coverage, performance measurements, and release/security checks.
-
-## Verification log
-
-| Check | Result |
-|---|---|
-| Baseline `python -m pytest -q` | 36 passed in 14.55s |
-| Final `python -m pytest -q` | 50 passed in 3.13s |
-| Python compile check | `python -m compileall -q src tests essence.py` passed |
-| Patch whitespace check | `git diff --check` passed |
-| Streamlit `AppTest` | Default scenario and two Plotly charts rendered; €0 budget with a positive floor showed the infeasibility message; score threshold 100 showed the empty-candidate message; no uncaught exceptions |
-| Browser route smoke check | All nine routes rendered; the mobility page needed a longer wait for its chart. No app traceback observed. |
-| Responsive view check | 1920×949 and 1024×768 rendered; 390×844 request was constrained by Chrome to 500×844. No horizontal overflow; controls stacked at the narrow width. |
-| Browser console/network | No JavaScript exception observed. Some direct nested-route opens requested nested `/_stcore/health` and `/_stcore/host-config` paths and received 404; the pages still rendered. |
-| Data refresh or workflow | Not run; no dataset was downloaded or overwritten and no hosted workflow was triggered. |
-| Performance before/after | No performance optimization was made in this slice, so no before/after improvement is claimed. |
-| Hosted CI | Not queried; no workflow was triggered. |
-| Baseline screenshot file | Not saved: browser tool denied workspace file output; screenshot reviewed inline |
-
-## Remaining product work
-
-- Finish the other P0 packages: executive dashboard/data-quality indicators, vulnerability map/drill-down, and simulator refinements connected to the allocation configuration.
-- Build the wider Decision Lab features, then deterministic-first AI Copilot and PDF reports after analytical schemas stabilize.
-- Evaluate historical data suitability before any forecast claim; add real browser end-to-end coverage, performance measurements, accessibility/release and security checks.
-- The full pasted demonstration and production platform are not complete; this branch contains one verified P0 vertical slice.
+Review the final staged diff and make the authorized local commit on `codex/p0-budget-allocation`. Do not stage `.agents/`, root `AGENTS.md`, or `docs/agent-skills-inventory.md`; keep them available for local Codex discovery and audit. Do not push or run remote workflows unless separately requested.

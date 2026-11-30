@@ -1,13 +1,37 @@
-"""Vue 8 — Decision Lab : indicateurs, ciblage exploratoire, qualité et méthodologie."""
+"""Decision Lab : indicators, data quality, methodology, and policy scenarios."""
+import json
+
 import pandas as pd
+import plotly.express as px
 import streamlit as st
 
 from src import cleaning
+from src import decision as decision_tools
 from src import metrics as m
+from src import optimization as opt
+from src import simulation as sim
 from src import ui
 from src.data_loader import (CSV_OPTS, DATASET, SOURCES_OPTIONNELLES, charger_communes_completes,
-                             charger_geojson_dep, charger_prix_stations,
+                             charger_geojson_communes, charger_geojson_dep, charger_prix_stations,
                              charger_source, geojson_communes_present)
+
+OBJECTIFS = {
+    "Équilibre vulnérabilités": {"taux_pauvrete": 0.4, "revenu_median_uc": 0.3,
+                                  "part_voiture_travail": 0.3},
+    "Priorité à la pauvreté": {"taux_pauvrete": 0.7, "revenu_median_uc": 0.2,
+                                "part_voiture_travail": 0.1},
+    "Priorité au niveau de vie": {"taux_pauvrete": 0.2, "revenu_median_uc": 0.7,
+                                   "part_voiture_travail": 0.1},
+    "Priorité à la mobilité": {"taux_pauvrete": 0.2, "revenu_median_uc": 0.2,
+                                "part_voiture_travail": 0.6},
+}
+STRATEGIES_FR = {
+    "uniforme": "Uniforme",
+    "revenu": "Niveau de vie",
+    "mobilite": "Mobilité",
+    "vulnerabilite": "Indice vulnérabilité",
+    "optimisee": "Objectif pondéré",
+}
 
 
 @st.cache_data
@@ -30,12 +54,15 @@ def _indicateurs(df: pd.DataFrame) -> pd.DataFrame:
     hist = charger_source("historique")[0] is not None
     communes, _ = charger_source("communes")
     mobilite, _ = charger_source("mobilite")
+    motorisation_source, _ = charger_source("motorisation")
     com = communes is not None
     mob = mobilite is not None
+    motorisation = (motorisation_source is not None
+                    and motorisation_source["taux_motorisation"].notna().any())
     annee_com = _annees_source(communes)
     annee_mob = _annees_source(mobilite)
-    motorisation = bool(mobilite is not None and "taux_motorisation" in mobilite
-                        and mobilite["taux_motorisation"].notna().any())
+    annee_motorisation = (_annees_source(motorisation_source.rename(
+        columns={"annee_motorisation": "annee"})) if motorisation_source is not None else "non précisé")
     periode = f"Dernier prix connu, au plus tard le {df['date_maj'].max():%d/%m/%Y}"
     h = charger_source("historique")[0]
     periode_hist = (f"Du {h['date_maj'].min():%d/%m/%Y} au {h['date_maj'].max():%d/%m/%Y} (panel hebdomadaire)"
@@ -53,8 +80,8 @@ def _indicateurs(df: pd.DataFrame) -> pd.DataFrame:
          f"INSEE Filosofi {annee_com}", _statut(com)),
         ("Part des actifs allant travailler en voiture", "%", "Commune (IRIS agrégés)", annee_mob,
          f"INSEE RP {annee_mob} — activité des résidents", _statut(mob)),
-        ("Taux de motorisation des ménages", "%", "Commune", annee_mob,
-         "Non renseigné dans le fichier mobilité actuel" if not motorisation else f"INSEE RP {annee_mob}",
+        ("Résidences principales avec au moins une voiture", "%", "Commune", annee_motorisation,
+         "INSEE RP logement 2023" if motorisation else "Source RP logement indisponible",
          "Disponible" if motorisation else "Non disponible"),
         ("Surcoût annuel simulé", "€/an", "Ménage type (scénario)", "2027 (hypothèse)", "Calcul — simulation",
          _statut(True)),
@@ -97,18 +124,297 @@ def _ciblage() -> None:
     c = c.dropna(subset=["indice_exploratoire"])
     top_n = st.slider("Taille du groupe de communes examiné", 10, 200, 50, 10, key="lab_top")
     top = c.nlargest(top_n, "indice_exploratoire")
-    st.dataframe(top, hide_index=True, width="stretch", height=380, column_config={
+    st.dataframe(top, hide_index=True, width="stretch", height=380,
+                 alt="Communes classées selon un indice exploratoire de vulnérabilité paramétré par les poids choisis.",
+                 column_config={
         "indice_exploratoire": st.column_config.ProgressColumn("Indice (0–100)", min_value=0, max_value=100,
                                                                format="%.1f")})
     ui.telecharger_csv(top, "ciblage_exploratoire.csv", cle="dl_top")
 
     st.markdown("**Analyse de sensibilité** — chaque poids varie de ±50 % :")
     sens = m.sensibilite_classement(c, poids, top_n)
-    st.dataframe(sens, hide_index=True, width="stretch", column_config={
+    st.dataframe(sens, hide_index=True, width="stretch",
+                 alt="Sensibilité du classement quand les pondérations de l’indice varient séparément.", column_config={
         "top_n_conserve": st.column_config.NumberColumn(f"Part du top {top_n} conservée", format="percent"),
         "spearman": st.column_config.NumberColumn("ρ de Spearman vs référence", format="%.3f")})
     ui.note("Une part conservée faible signifie que le classement dépend fortement de ce poids : "
             "le ciblage serait alors fragile.")
+
+
+def _catalogue_scenarios() -> tuple[dict[str, sim.FuelShockScenario], list[str]]:
+    configurations: dict[str, sim.FuelShockScenario] = {}
+    invalides = []
+    fingerprintes = set()
+    active = st.session_state.get("carbovision_active_scenario")
+    if active:
+        try:
+            scenario = sim.fuel_scenario_from_dict(active)
+            fingerprint = json.dumps(scenario.to_dict(), sort_keys=True, ensure_ascii=False)
+            configurations[f"Transmis · {scenario.name}"] = scenario
+            fingerprintes.add(fingerprint)
+        except (TypeError, ValueError, KeyError):
+            invalides.append("configuration transmise")
+    saved = st.session_state.get("sim_saved_scenarios", {})
+    for name, config in sorted(saved.items()):
+        try:
+            scenario = sim.fuel_scenario_from_dict(config)
+            fingerprint = json.dumps(scenario.to_dict(), sort_keys=True, ensure_ascii=False)
+            if fingerprint in fingerprintes:
+                continue
+            configurations[f"Enregistré · {name}"] = scenario
+            fingerprintes.add(fingerprint)
+        except (TypeError, ValueError, KeyError):
+            invalides.append(name)
+    return configurations, invalides
+
+
+def _records_for_json(frame: pd.DataFrame) -> list[dict]:
+    records = []
+    for row in frame.to_dict(orient="records"):
+        clean = {}
+        for key, value in row.items():
+            if pd.isna(value):
+                clean[key] = None
+            elif hasattr(value, "item"):
+                clean[key] = value.item()
+            else:
+                clean[key] = value
+        records.append(clean)
+    return records
+
+
+def _laboratoire_scenarios() -> None:
+    st.markdown("Comparez plusieurs configurations enregistrées sous un objectif et des règles communs.")
+    st.warning(
+        "**Comparaison territoriale, sans estimation de bénéficiaires ni de baisse réelle des dépenses.** "
+        "Le modèle compare des enveloppes par commune, pas des aides versées à des ménages.",
+        icon=":material/gavel:",
+    )
+    configurations, invalides = _catalogue_scenarios()
+    if invalides:
+        st.caption("Configurations ignorées car invalides : " + ", ".join(invalides))
+    if not configurations:
+        st.info("Enregistrez un scénario dans le simulateur ou transmettez-en un pour commencer.")
+        return
+
+    selected = st.multiselect(
+        "Configurations à comparer", list(configurations), default=list(configurations)[:3],
+        max_selections=5, key="lab_scenarios",
+        help="Les budgets et périmètres viennent des scénarios. L'objectif et les contraintes ci-dessous sont communs.",
+    )
+    if not selected:
+        st.info("Sélectionnez au moins une configuration.")
+        return
+
+    objective_name = st.selectbox("Objectif de priorité", [*OBJECTIFS, "Personnalisé"], key="lab_objectif")
+    if objective_name == "Personnalisé":
+        w1, w2, w3 = st.columns(3)
+        weights = {
+            "taux_pauvrete": w1.slider("Taux de pauvreté", 0.0, 1.0, 0.4, 0.05, key="lab_w_poverty"),
+            "revenu_median_uc": w2.slider("Niveau de vie médian", 0.0, 1.0, 0.3, 0.05,
+                                           key="lab_w_income"),
+            "part_voiture_travail": w3.slider("Dépendance automobile", 0.0, 1.0, 0.3, 0.05,
+                                               key="lab_w_mobility"),
+        }
+    else:
+        weights = OBJECTIFS[objective_name]
+        st.caption("Poids normalisés : " + " · ".join(
+            f"{opt.CHAMPS_SCORE[name]['libelle']} {weight:.0%}" for name, weight in weights.items()
+        ))
+    if sum(weights.values()) <= 0:
+        st.error("Donnez un poids positif à au moins un indicateur.")
+        return
+
+    g1, g2, g3 = st.columns(3)
+    minimum_population = g1.select_slider(
+        "Population minimale", [0, 500, 1_000, 2_000, 5_000, 10_000], value=1_000,
+        key="lab_scenario_population",
+    )
+    minimum_priority = g2.slider("Seuil de priorité (0–100)", 0, 100, 60, 5,
+                                  key="lab_scenario_threshold")
+    maximum_candidates = g3.slider("Maximum de communes candidates", 10, 200, 100, 10,
+                                   key="lab_scenario_candidates")
+    b1, b2, b3 = st.columns(3)
+    cap_per_resident = b1.number_input("Plafond territorial (€/résident/an)", 0.0, 500.0, 100.0,
+                                       step=10.0, key="lab_cap_resident")
+    max_share = b2.slider("Part maximale du budget par commune (%)", 1, 100, 5, 1,
+                          key="lab_max_share")
+    minimum_grant = b3.number_input("Plancher par commune candidate (€)", 0.0, 100_000.0, 0.0,
+                                    step=1_000.0, key="lab_min_grant")
+    st.caption(
+        "La normalisation min-max est recalculée dans chaque périmètre avant le seuil et le top-N. "
+        "Les communes sans les trois indicateurs complets sont exclues sans imputation. "
+        "Le même objectif et les mêmes règles sont appliqués à chaque scénario."
+    )
+
+    communes, problems = charger_communes_completes()
+    if communes is None:
+        ui.etat_attente("communes", problems)
+        return
+    geojson = charger_geojson_communes()
+
+    comparisons = []
+    summaries = []
+    prepared_scenarios = {}
+    errors = []
+    strategy_order = {name: index for index, name in enumerate(STRATEGIES_FR)}
+    for label in selected:
+        scenario = configurations[label]
+        try:
+            prepared = decision_tools.preparer_candidats(
+                communes, geojson, scenario.geographic_scope, scenario.geographic_code,
+                weights, int(minimum_population), float(minimum_priority), int(maximum_candidates),
+            )
+            candidates = prepared["candidates"]
+            if candidates.empty:
+                errors.append(f"{scenario.name} : aucune commune candidate avec les données et le seuil actuels.")
+                continue
+            controls = opt.AllocationControls(
+                budget_eur=scenario.public_budget_eur,
+                plafond_eur_par_resident=float(cap_per_resident),
+                part_max_budget=float(max_share / 100),
+                plancher_eur=float(minimum_grant),
+            )
+            result = opt.comparer_allocations(candidates, controls, candidates[opt.SCORE_PERSONNALISE])
+            if not all(result[key] for key in (
+                "controle_budget_ok", "controle_plafonds_ok", "controle_planchers_ok",
+                "controle_reconciliation_ok",
+            )):
+                raise ValueError("un contrôle indépendant des contraintes a échoué")
+        except (ValueError, opt.AllocationInfeasibleError) as exc:
+            errors.append(f"{scenario.name} : {exc}")
+            continue
+
+        comparison = result["comparaison"].copy()
+        comparison["strategie_fr"] = comparison["strategie"].map(STRATEGIES_FR)
+        comparison["scenario"] = label
+        comparison["budget_eur"] = result["budget_eur"]
+        comparisons.append(comparison)
+        prepared_scenarios[label] = (scenario, candidates, controls, result, prepared)
+        winner = (comparison.assign(_ordre=comparison["strategie"].map(strategy_order))
+                  .sort_values(["part_objectif_pct", "gini_enveloppes_communales", "_ordre"],
+                               ascending=[False, True, True], kind="stable").iloc[0])
+        summaries.append({
+            "scenario": label,
+            "perimetre": ("France entière" if scenario.geographic_scope == "France entière"
+                          else f"{scenario.geographic_scope} {scenario.geographic_code}"),
+            "budget_eur": result["budget_eur"],
+            "alloue_eur": result["alloue_eur"],
+            "reste_eur": result["reste_eur"],
+            "communes_perimetre": prepared["scoped_count"],
+            "communes_completes": prepared["complete_count"],
+            "communes_candidates": len(candidates),
+            "strategie_recommandee": winner["strategie_fr"],
+            "part_objectif_pct": winner["part_objectif_pct"],
+            "gini_communal": winner["gini_enveloppes_communales"],
+        })
+
+    if errors:
+        for error in errors:
+            st.warning(error)
+    if not comparisons:
+        return
+
+    strategy_results = pd.concat(comparisons, ignore_index=True)
+    summary = pd.DataFrame(summaries)
+    st.subheader("Résultats comparables")
+    st.dataframe(
+        summary, hide_index=True, width="stretch",
+        alt="Synthèse des enveloppes par scénario, du budget conservé, du nombre de communes comparables et de la recommandation déterministe.",
+        column_config={
+            "budget_eur": st.column_config.NumberColumn("Budget hypothétique (€)", format="%.0f"),
+            "alloue_eur": st.column_config.NumberColumn("Enveloppes allouées (€)", format="%.0f"),
+            "reste_eur": st.column_config.NumberColumn("Budget restant (€)", format="%.0f"),
+            "part_objectif_pct": st.column_config.NumberColumn("Part de l’objectif (%)", format="%.2f"),
+            "gini_communal": st.column_config.NumberColumn("Gini des enveloppes", format="%.3f"),
+        },
+    )
+    ui.note(
+        "La recommandation retient la stratégie qui maximise l’objectif choisi; les égalités sont départagées "
+        "par le Gini communal le plus faible puis par l’ordre des stratégies. Elle n’est pas un avis politique "
+        "universel. La part de l’objectif théorique n’est pas une réduction de dépenses ou de charge observée."
+    )
+
+    st.subheader("Comparaison des stratégies")
+    chart = px.bar(
+        strategy_results, x="part_objectif_pct", y="scenario", color="strategie_fr",
+        barmode="group", labels={"part_objectif_pct": "Part de l’objectif théorique (%)",
+                                  "scenario": "Scénario", "strategie_fr": "Stratégie"},
+        hover_data={"allocation_eur": ":,.0f", "reste_budget_eur": ":,.0f",
+                    "communes_financees": True, "gini_enveloppes_communales": ":.3f"},
+    )
+    chart.update_xaxes(range=[0, 100], title="Part de l’objectif de répartition théorique (%)")
+    chart.update_layout(legend_title_text="Stratégie")
+    st.plotly_chart(chart, width="stretch",
+                    alt="Comparaison des cinq stratégies selon leur part de l’objectif de répartition théorique, avec budget, communes financées et Gini en infobulle.")
+    display = strategy_results[["scenario", "strategie_fr", "allocation_eur", "reste_budget_eur",
+                                "part_objectif_pct", "communes_financees",
+                                "gini_enveloppes_communales"]].rename(columns={
+        "scenario": "Scénario", "strategie_fr": "Stratégie", "allocation_eur": "Alloué (€)",
+        "reste_budget_eur": "Reliquat (€)", "part_objectif_pct": "Objectif théorique (%)",
+        "communes_financees": "Communes financées", "gini_enveloppes_communales": "Gini communal",
+    })
+    st.dataframe(display, hide_index=True, width="stretch",
+                 alt="Résultats détaillés des stratégies sous les mêmes hypothèses et contraintes.")
+
+    selected_for_sensitivity = st.selectbox("Scénario pour l’analyse de sensibilité", list(prepared_scenarios),
+                                            key="lab_sensitivity_scenario")
+    scenario, candidates, controls, base_result, prepared = prepared_scenarios[selected_for_sensitivity]
+    try:
+        sensitivity = opt.sensibilite_ponderations(candidates, controls, weights, base_result, variation=0.2)
+    except ValueError as exc:
+        st.info(f"Analyse de sensibilité indisponible : {exc}")
+    else:
+        st.markdown("#### Sensibilité des pondérations (±20 %, population de communes fixée)")
+        st.dataframe(
+            sensitivity, hide_index=True, width="stretch",
+            alt="Sensibilité de l’allocation à une variation de vingt pour cent des pondérations, avec budget redistribué et recouvrement du top 10.",
+            column_config={
+                "part_budget_redistribuee_pct": st.column_config.NumberColumn("Budget redistribué (%)", format="%.1f"),
+                "communes_allocation_modifiee_pct": st.column_config.NumberColumn("Communes modifiées (%)", format="%.1f"),
+                "part_top10_conservee": st.column_config.NumberColumn("Top 10 conservé", format="percent"),
+            },
+        )
+        ui.note("Une faible conservation du top 10 signale un classement ou une enveloppe sensible aux poids.")
+
+    selected_strategy = st.selectbox("Stratégie à détailler", list(STRATEGIES_FR), index=4,
+                                     format_func=lambda key: STRATEGIES_FR[key], key="lab_detail_strategy")
+    allocation_column = {
+        "uniforme": "allocation_uniforme_eur", "revenu": "allocation_revenu_eur",
+        "mobilite": "allocation_mobilite_eur", "vulnerabilite": "allocation_vulnerabilite_eur",
+        "optimisee": "allocation_optimisee_eur",
+    }[selected_strategy]
+    details = base_result["detail"].sort_values(
+        [allocation_column, opt.SCORE_PERSONNALISE], ascending=[False, False], kind="stable"
+    ).head(20)
+    rank_chart = px.bar(details.sort_values(allocation_column), x=allocation_column,
+                        y="nom_commune", orientation="h",
+                        labels={allocation_column: "Enveloppe territoriale hypothétique (€)",
+                                "nom_commune": "Commune"})
+    st.plotly_chart(rank_chart, width="stretch",
+                    alt="Classement des vingt communes avec les enveloppes territoriales les plus élevées selon la stratégie choisie.")
+
+    csv = strategy_results.to_csv(index=False).encode("utf-8-sig")
+    report_data = {
+        "objective": objective_name,
+        "weights": weights,
+        "filters": {"population_minimum": int(minimum_population),
+                    "priority_threshold": float(minimum_priority),
+                    "maximum_candidates": int(maximum_candidates)},
+        "constraints": {"cap_per_resident_eur": float(cap_per_resident),
+                        "maximum_budget_share": float(max_share / 100),
+                        "minimum_allocation_eur": float(minimum_grant)},
+        "scenario_summaries": _records_for_json(summary),
+        "strategy_comparisons": _records_for_json(strategy_results),
+        "sensitivity": _records_for_json(sensitivity) if "sensitivity" in locals() else [],
+    }
+    json_export = json.dumps(report_data, ensure_ascii=False, indent=2, default=lambda value: value.item()
+                             if hasattr(value, "item") else str(value), allow_nan=False).encode("utf-8")
+    d1, d2 = st.columns(2)
+    d1.download_button("Télécharger la comparaison (CSV)", csv,
+                       file_name="decision_lab_strategies.csv", mime="text/csv", key="dl_lab_csv")
+    d2.download_button("Télécharger les hypothèses et résultats (JSON)", json_export,
+                       file_name="decision_lab_scenarios.json", mime="application/json", key="dl_lab_json")
 
 
 def _qualite(prix: pd.DataFrame, stations: pd.DataFrame) -> None:
@@ -116,13 +422,15 @@ def _qualite(prix: pd.DataFrame, stations: pd.DataFrame) -> None:
     codes_geo = {f["properties"]["code"] for f in geojson["features"]}
     brut = pd.DataFrame(index=range(_nb_lignes_prix_brut()))
     rapport = cleaning.rapport_qualite(brut, prix, stations, codes_geo)
-    st.dataframe(rapport, hide_index=True, width="stretch")
+    st.dataframe(rapport, hide_index=True, width="stretch",
+                 alt="Rapport de qualité des prix et stations, avec les anomalies et volumes traités.")
     ui.telecharger_csv(rapport, "rapport_qualite.csv", cle="dl_qual")
 
     st.markdown("**Valeurs manquantes par colonne**")
     manq = pd.concat([cleaning.valeurs_manquantes(prix.drop(columns=["prix_atypique"]), "prix.csv"),
                       cleaning.valeurs_manquantes(stations, "stations.csv")])
     st.dataframe(manq, hide_index=True, width="stretch",
+                 alt="Nombre et part de valeurs manquantes par colonne des fichiers de prix et de stations.",
                  column_config={"Part": st.column_config.NumberColumn(format="percent")})
 
     st.markdown("**Couverture**")
@@ -145,7 +453,7 @@ METHODO = """
 - **Historique des prix** : archives annuelles 2025 et 2026 de prix-carburants (tous les relevés).
 - **Communes** : INSEE Filosofi 2023 (niveau de vie médian par UC, taux de pauvreté à 60 %),
   INSEE RP 2022 (part des actifs occupés allant travailler en voiture, agrégée depuis les IRIS),
-  contours communaux Etalab 2026. Le champ de motorisation est vide dans le fichier mobilité actuel.
+  INSEE RP logement 2023 (résidences principales avec au moins une voiture), contours communaux Etalab 2026.
   Liens et dates de téléchargement : onglet *Qualité des données*.
 
 #### Choix statistiques
@@ -176,19 +484,20 @@ METHODO = """
 
 #### Reproductibilité
 Le code de calcul est dans `src/` (fonctions pures testées dans `tests/`). Import explicite des données :
-`python scripts/import_datasets.py --sources communes revenus mobilite historique`. Lancer : `streamlit run essence.py` ;
+`python scripts/import_datasets.py --sources communes revenus mobilite motorisation regions historique`. Lancer : `streamlit run essence.py` ;
 tests : `python -m pytest`.
 """
 
 
 def afficher() -> None:
     prix, stations, df = charger_prix_stations()
-    ui.bandeau("Decision Lab", "Indicateurs, ciblage exploratoire, qualité des données et méthodologie.")
-    t1, t2, t3, t4, t5 = st.tabs(["Indicateurs", "Ciblage exploratoire", "Qualité des données",
-                                  "Méthodologie & limites", "Téléchargements"])
+    ui.bandeau("Laboratoire de décision", "Indicateurs, ciblage exploratoire, qualité des données et méthodologie.")
+    t1, t2, t3, t4, t5, t6 = st.tabs(["Indicateurs", "Ciblage exploratoire", "Laboratoire de scénarios",
+                                      "Qualité des données", "Méthodologie & limites", "Téléchargements"])
     with t1:
         ind = _indicateurs(df)
-        st.dataframe(ind, hide_index=True, width="stretch")
+        st.dataframe(ind, hide_index=True, width="stretch",
+                     alt="Catalogue des indicateurs, unités, géographies, périodes, sources et disponibilités.")
         manquants = [s["fichier"] for k, s in SOURCES_OPTIONNELLES.items()
                      if (k == "communes_geojson" and not geojson_communes_present())
                      or (k != "communes_geojson" and charger_source(k)[0] is None)]
@@ -198,14 +507,25 @@ def afficher() -> None:
     with t2:
         _ciblage()
     with t3:
-        _qualite(prix, stations)
+        _laboratoire_scenarios()
     with t4:
-        st.markdown(METHODO)
+        _qualite(prix, stations)
     with t5:
+        st.markdown(METHODO)
+    with t6:
         st.markdown("Indicateurs départementaux pour tous les carburants (prix ≤ 7 jours, toutes routes) :")
         d = m.filtrer(df, None, 7)
-        tous = pd.concat([m.stats_departement(d[d["carburant"] == c]).assign(carburant=c)
-                          for c in m.carburants_disponibles(d)])
+        department_tables = [m.stats_departement(d[d["carburant"] == c]).assign(carburant=c)
+                             for c in m.carburants_disponibles(d)]
+        tous = (pd.concat(department_tables, ignore_index=True) if department_tables else
+                pd.DataFrame(columns=["code_departement", "departement", "prix_median", "q1", "q3",
+                                      "iqr", "prix_min", "prix_max", "nb_stations", "fiabilite",
+                                      "carburant"]))
+        if d.empty:
+            st.info(
+                "Aucun prix ne répond actuellement au filtre de fraîcheur de 7 jours. "
+                "Le fichier local le plus récent est plus ancien; aucune ligne n'est exportée pour ce filtre."
+            )
         ui.telecharger_csv(tous, "indicateurs_departementaux.csv", cle="dl_tous")
         ui.telecharger_csv(m.stats_carburant(d), "indicateurs_carburants.csv", cle="dl_carbs")
         ui.telecharger_csv(_indicateurs(df), "catalogue_indicateurs.csv", cle="dl_cat")

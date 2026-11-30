@@ -8,8 +8,9 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from src import cleaning, optimization as opt, ui, visualizations as viz
+from src import cleaning, optimization as opt, simulation as sim, ui, visualizations as viz
 from src.data_loader import charger_communes_completes, charger_geojson_communes, charger_geojson_dep, charger_source
+from src.territories import code_region_par_commune
 
 STRATEGIES = {
     "uniforme": "Uniforme — même enveloppe par commune",
@@ -82,6 +83,40 @@ def afficher() -> None:
         icon=":material/gavel:",
     )
 
+    scenario = None
+    scenario_is_new = False
+    active_config = st.session_state.get("carbovision_active_scenario")
+    if active_config:
+        try:
+            scenario = sim.fuel_scenario_from_dict(active_config)
+        except (TypeError, ValueError, KeyError) as exc:
+            st.warning(f"La configuration transmise par le simulateur est invalide et ne sera pas appliquée : {exc}")
+        if scenario is not None:
+            fingerprint = json.dumps(scenario.to_dict(), sort_keys=True, ensure_ascii=False)
+            scenario_is_new = st.session_state.get("allocation_scenario_fingerprint") != fingerprint
+            if scenario_is_new:
+                st.session_state["allocation_budget_m"] = scenario.public_budget_eur / 1_000_000
+                st.session_state["allocation_scenario_fingerprint"] = fingerprint
+                if scenario.geographic_scope == "France entière":
+                    st.session_state["allocation_metro_only"] = False
+    if scenario is not None:
+        with st.expander("Configuration transmise par le simulateur", expanded=True):
+            variation = (f"+{scenario.change_value:g} %" if scenario.change_mode == "percent"
+                         else f"+{scenario.change_value:g} €/L")
+            geo = ("France entière" if scenario.geographic_scope == "France entière"
+                   else f"{scenario.geographic_scope} {scenario.geographic_code}")
+            st.markdown(
+                f"**{scenario.name}** · {scenario.fuel} {variation} · "
+                f"{scenario.duration_months} mois · aide hypothétique {scenario.annual_aid_eur:,.0f} €/an · "
+                f"budget {scenario.public_budget_eur / 1_000_000:,.2f} M€ · {geo}"
+            )
+            st.caption(
+                "Le budget et le périmètre transmis initialisent ce calcul territorial. Les hypothèses de prix, "
+                "distance, consommation et aide restent un contexte de scénario : faute de données sur les "
+                "bénéficiaires, elles ne sont pas converties en allocations individuelles ni en économies réelles."
+            )
+    st.session_state.setdefault("allocation_budget_m", 100.0)
+
     communes, problems = charger_communes_completes()
     if communes is None:
         ui.etat_attente("communes", problems)
@@ -119,14 +154,38 @@ def afficher() -> None:
     )
     threshold = g2.slider("Score minimal de priorité (0–100)", 0, 100, 60, 5)
     top_n_max = g3.slider("Maximum de communes candidates", 10, 200, 100, 10)
-    metro_only = g4.toggle(
-        "Métropole et Corse uniquement", value=True,
-        help="Le jeu de prix de l'observatoire ne couvre pas les départements d'outre-mer.",
-    )
 
     scoped = communes.copy()
     scoped["population"] = pd.to_numeric(scoped["population"], errors="coerce")
     scoped = scoped[scoped["population"].ge(min_population)]
+    scenario_departments: list[str] = []
+    if scenario is not None and scenario.geographic_scope != "France entière":
+        if scenario.geographic_scope == "Département":
+            scenario_departments = [str(scenario.geographic_code)]
+        else:
+            geojson = charger_geojson_communes()
+            if geojson is not None:
+                region_lookup = code_region_par_commune(geojson)
+                scoped = scoped.merge(region_lookup, on="code_insee", how="left", validate="one_to_one")
+                scenario_departments = sorted(
+                    scoped.loc[scoped["code_region"].astype(str).str.zfill(2).eq(scenario.geographic_code),
+                               "code_departement"].dropna().astype(str).unique()
+                )
+            else:
+                st.warning("Les contours communaux manquent : le périmètre régional transmis ne peut pas être appliqué.")
+    if scenario_is_new:
+        st.session_state["allocation_departments"] = scenario_departments
+        if scenario_departments and any(cleaning.classer_territoire(code) == "Outre-mer"
+                                        for code in scenario_departments):
+            st.session_state["allocation_metro_only"] = False
+    st.session_state.setdefault("allocation_departments", [])
+    st.session_state.setdefault("allocation_metro_only", True)
+    metro_only = g4.toggle(
+        "Métropole et Corse uniquement",
+        help="Le jeu de prix de l'observatoire ne couvre pas les départements d'outre-mer.",
+        key="allocation_metro_only",
+    )
+
     if metro_only and "code_departement" in scoped:
         scoped = scoped[scoped["code_departement"].map(cleaning.classer_territoire) != "Outre-mer"]
     dep_geojson = charger_geojson_dep()
@@ -134,10 +193,17 @@ def afficher() -> None:
     dep_names = {str(f.get("properties", {}).get("code", "")): str(f.get("properties", {}).get("nom", ""))
                  for f in dep_features}
     departments = sorted(scoped["code_departement"].dropna().astype(str).unique())
+    if scenario_is_new and scenario is not None and scenario.geographic_scope == "Département":
+        st.session_state["allocation_departments"] = scenario_departments
+    available_departments = set(departments)
+    st.session_state["allocation_departments"] = [
+        code for code in st.session_state["allocation_departments"] if code in available_departments
+    ]
     selected_departments = st.multiselect(
         "Départements (vide = tous ceux du périmètre)", departments,
         format_func=lambda code: f"{code} — {dep_names.get(code, code)}",
         help="Le filtre géographique modifie aussi la population utilisée pour la normalisation min-max.",
+        key="allocation_departments",
     )
     if selected_departments:
         scoped = scoped[scoped["code_departement"].astype(str).isin(selected_departments)]
@@ -182,8 +248,9 @@ def afficher() -> None:
 
     st.subheader("3 · Règles budgétaires du scénario")
     b1, b2, b3, b4 = st.columns(4)
-    budget_m = b1.slider("Budget total (M€)", 0, 1_000, 100, 10,
-                         help="Budget hypothétique; il ne correspond pas à une loi de finances.")
+    budget_m = b1.slider("Budget total (M€)", min_value=0.0, max_value=10_000.0,
+                         step=1.0, key="allocation_budget_m",
+                         help="Budget hypothétique; transmis depuis le simulateur s'il y a lieu; il ne correspond pas à une loi de finances.")
     per_resident_cap = b2.slider(
         "Plafond territorial (€/résident/an)", 0, 500, 100, 10,
         help="Hypothèse de capacité territoriale basée sur la population. Ce montant n'est pas une aide individuelle.",
@@ -279,7 +346,8 @@ def afficher() -> None:
     left, right = st.columns([1.1, 1])
     with left:
         st.markdown("#### Comparaison des stratégies")
-        st.plotly_chart(chart, width="stretch")
+        st.plotly_chart(chart, width="stretch",
+                        alt="Comparaison des enveloppes territoriales entre les stratégies d’allocation et leur objectif pondéré.")
         compare_display = comparison[["strategie_fr", "allocation_eur", "reste_budget_eur",
                                      "part_objectif_pct", "communes_financees",
                                      "gini_enveloppes_communales"]].rename(columns={
@@ -291,6 +359,7 @@ def afficher() -> None:
             "gini_enveloppes_communales": "Gini communal",
         })
         st.dataframe(compare_display, hide_index=True, width="stretch", height=225,
+                     alt="Tableau comparatif des budgets alloués, reliquats, objectifs et concentrations par stratégie.",
                      column_config={
                          "Alloué (€)": st.column_config.NumberColumn(format="%.0f"),
                          "Reliquat (€)": st.column_config.NumberColumn(format="%.0f"),
@@ -313,6 +382,7 @@ def afficher() -> None:
                 st.plotly_chart(
                     viz.carte_allocations_communes(map_rows, map_geojson, dep_geojson),
                     width="stretch",
+                    alt="Carte des enveloppes territoriales proposées aux communes candidates.",
                 )
                 ui.note(
                     f"Contours appariés : {len(map_rows)} / {len(detail)} communes candidates. "
@@ -332,7 +402,8 @@ def afficher() -> None:
         "part_budget_pct": "Part du budget (%)",
         "enveloppe_pour_1000_habitants_eur": "Enveloppe / 1 000 habitants (€)",
     })
-    st.dataframe(quartile_display, hide_index=True, width="stretch", column_config={
+    st.dataframe(quartile_display, hide_index=True, width="stretch",
+                 alt="Répartition de l’enveloppe entre quartiles de priorité territoriale.", column_config={
         "Population de référence": st.column_config.NumberColumn(format="%.0f"),
         "Enveloppe totale (€)": st.column_config.NumberColumn(format="%.0f"),
         "Part du budget (%)": st.column_config.NumberColumn(format="%.1f"),
@@ -341,11 +412,13 @@ def afficher() -> None:
     ui.note("Les habitants servent uniquement de dénominateur descriptif à une enveloppe communale; ils ne représentent pas des bénéficiaires éligibles.")
 
     with st.expander("Sensibilité aux pondérations (±20 %)", expanded=False):
+        sensitivity_records: list[dict[str, object]] = []
         try:
             sensitivity = _sensibilite(candidates, controls, weights_share, result)
         except (ValueError, opt.AllocationInfeasibleError) as exc:
             st.error(f"Analyse de sensibilité indisponible : {exc}")
         else:
+            sensitivity_records = sensitivity.to_dict(orient="records")
             if sensitivity.empty:
                 st.info("Aucun poids positif à faire varier.")
             else:
@@ -356,12 +429,50 @@ def afficher() -> None:
                     "communes_allocation_modifiee_pct": "Communes modifiées (%)",
                     "part_top10_conservee": "Part du top 10 conservée",
                 })
-                st.dataframe(sensitivity_display, hide_index=True, width="stretch", column_config={
+                st.dataframe(sensitivity_display, hide_index=True, width="stretch",
+                             alt="Sensibilité des allocations territoriales quand chaque poids varie de plus ou moins vingt pour cent.",
+                             column_config={
                     "Budget redistribué (%)": st.column_config.NumberColumn(format="%.1f"),
                     "Communes modifiées (%)": st.column_config.NumberColumn(format="%.1f"),
                     "Part du top 10 conservée": st.column_config.NumberColumn(format="percent"),
                 })
                 ui.note("Le même ensemble de communes et les mêmes bornes min-max sont conservés; seule la pondération indiquée varie.")
+
+    strategy_records = comparison[[
+        "strategie", "strategie_fr", "allocation_eur", "reste_budget_eur",
+        "part_objectif_pct", "communes_financees", "gini_enveloppes_communales",
+    ]].to_dict(orient="records")
+    st.session_state["carbovision_allocation_result"] = {
+        "scenario": scenario.to_dict() if scenario else None,
+        "budget_eur": float(result["budget_eur"]),
+        "alloue_eur": float(result["alloue_eur"]),
+        "reste_eur": float(result["reste_eur"]),
+        "communes_candidates": int(len(candidates)),
+        "communes_completes": int(len(complete)),
+        "communes_au_dessus_seuil": int(len(passing)),
+        "communes_financees": int(fairness["communes_financees"]),
+        "part_max_observee": float(fairness["part_max_budget_observee"]),
+        "gini": float(result["gini_enveloppes_communales"]),
+        "capacite_totale_eur": float(result["capacite_totale_eur"]),
+        "sensitivity": sensitivity_records,
+        "strategies": strategy_records,
+        "poids_normalises": {key: float(value) for key, value in weights_share.items()},
+        "objectif": "Maximiser la somme s_i C_i ln(1 + x_i/C_i) sous budget, planchers et plafonds territoriaux.",
+        "regles": {
+            "population_minimale": int(min_population),
+            "score_minimum_0_100": int(threshold),
+            "maximum_communes": int(top_n_max),
+            "metropole_corse_uniquement": bool(metro_only),
+            "departements": [str(code) for code in selected_departments],
+            "plafond_eur_par_resident": float(per_resident_cap),
+            "part_max_budget_par_commune": float(max_share / 100),
+            "plancher_eur_par_commune": float(minimum_grant),
+        },
+        "controle_budget_ok": bool(result["controle_budget_ok"]),
+        "controle_plafonds_ok": bool(result["controle_plafonds_ok"]),
+        "controle_planchers_ok": bool(result["controle_planchers_ok"]),
+        "controle_reconciliation_ok": bool(result["controle_reconciliation_ok"]),
+    }
 
     st.subheader("5 · Rechercher et comparer une commune candidate")
     search = st.text_input("Nom ou code INSEE", placeholder="ex. 2A004 ou Ajaccio", key="alloc_search")

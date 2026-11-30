@@ -66,6 +66,35 @@ def test_source_optionnelle_valide_codes_insee(tmp_path):
     assert pd.isna(df["taux_pauvrete"].iloc[1])     # secret statistique : pas d'imputation
 
 
+def test_source_motorisation_valide_et_vintage_distinct(tmp_path):
+    chemin = tmp_path / dl.SOURCES_OPTIONNELLES["motorisation"]["fichier"]
+    chemin.parent.mkdir(parents=True)
+    chemin.write_text(
+        "code_insee;residences_principales;residences_principales_avec_voiture;"
+        "taux_motorisation;annee_motorisation\n"
+        "1004;1000,5;800,4;80,0;2023\n2A004;20,0;18,0;90,0;2023\n",
+        encoding="utf-8")
+    df, pb = dl.lire_source_optionnelle("motorisation", racine=tmp_path)
+    assert pb == []
+    assert df["code_insee"].tolist() == ["01004", "2A004"]
+    assert df["residences_principales"].iloc[0] == pytest.approx(1000.5)
+    assert df["taux_motorisation"].tolist() == pytest.approx([80, 90])
+    assert df["annee_motorisation"].tolist() == [2023, 2023]
+
+
+def test_fusion_communes_conserve_codes_sans_motorisation():
+    communes = pd.DataFrame({"code_insee": ["01001", "01002"], "population": [100, 200]})
+    motorisation = pd.DataFrame({"code_insee": ["01001"], "taux_motorisation": [80.0],
+                                 "residences_principales": [10.0],
+                                 "residences_principales_avec_voiture": [8.0],
+                                 "annee_motorisation": [2023]})
+    result = dl.fusionner_communes_sources(communes, None, motorisation)
+    assert result["code_insee"].tolist() == ["01001", "01002"]
+    assert result["taux_motorisation"].iloc[0] == 80
+    assert pd.isna(result["taux_motorisation"].iloc[1])
+    assert pd.isna(result["annee_motorisation"].iloc[1])
+
+
 @pytest.mark.skipif(not (dl.DATASET / "prix.csv").exists(), reason="jeu de données réel absent")
 def test_donnees_reelles_coherentes():
     prix = dl.lire_prix(dl.DATASET / "prix.csv")

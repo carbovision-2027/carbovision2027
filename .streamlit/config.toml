@@ -1,13 +1,40 @@
 [theme]
-primaryColor = "#2a78d6"
+primaryColor = "#0369a1"
 font = "sans serif"
+baseRadius = "12px"
+showWidgetBorder = true
+showSidebarBorder = true
+metricValueFontSize = "2rem"
+metricValueFontWeight = 700
+paddingTop = "1.25rem"
+paddingBottom = "2rem"
+chartCategoricalColors = ["#0369a1", "#d97706", "#0f766e", "#7c3aed", "#475569", "#dc2626", "#0891b2", "#15803d"]
+chartSequentialColors = ["#eff6ff", "#dbeafe", "#bfdbfe", "#93c5fd", "#60a5fa", "#3b82f6", "#2563eb", "#1d4ed8", "#1e40af", "#1e3a8a"]
+chartDivergingColors = ["#1e40af", "#3b82f6", "#93c5fd", "#dbeafe", "#f1f5f9", "#fee2e2", "#fca5a5", "#ef4444", "#dc2626", "#991b1b"]
 
 [theme.light]
-backgroundColor = "#f9f9f7"
-secondaryBackgroundColor = "#f0efec"
-textColor = "#0b0b0b"
+backgroundColor = "#f8fafc"
+secondaryBackgroundColor = "#e8ecf1"
+textColor = "#020617"
+linkColor = "#0369a1"
+borderColor = "#e2e8f0"
+dataframeHeaderBackgroundColor = "#e8ecf1"
+dataframeHeaderTextColor = "#0f172a"
+dataframeBorderColor = "#e2e8f0"
 
 [theme.dark]
-backgroundColor = "#0d0d0d"
-secondaryBackgroundColor = "#1a1a19"
-textColor = "#f0efec"
+primaryColor = "#38bdf8"
+backgroundColor = "#0b1220"
+secondaryBackgroundColor = "#111827"
+textColor = "#f8fafc"
+linkColor = "#7dd3fc"
+borderColor = "#334155"
+dataframeHeaderBackgroundColor = "#1e293b"
+dataframeHeaderTextColor = "#f8fafc"
+dataframeBorderColor = "#334155"
+chartCategoricalColors = ["#38bdf8", "#fbbf24", "#2dd4bf", "#c4b5fd", "#cbd5e1", "#f87171", "#22d3ee", "#4ade80"]
+chartSequentialColors = ["#1e3a8a", "#1e40af", "#1d4ed8", "#2563eb", "#3b82f6", "#60a5fa", "#93c5fd", "#bfdbfe", "#dbeafe", "#eff6ff"]
+chartDivergingColors = ["#1e3a8a", "#1d4ed8", "#3b82f6", "#93c5fd", "#cbd5e1", "#fecaca", "#f87171", "#ef4444", "#dc2626", "#7f1d1d"]
+
+[browser]
+gatherUsageStats = false

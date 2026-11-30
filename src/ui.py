@@ -9,15 +9,22 @@ from src.metrics import FRAICHEUR, carburants_disponibles
 
 CSS = """
 <style>
-.cv-bandeau {background: linear-gradient(90deg, #0d366b 0%, #1c5cab 60%, #2a78d6 100%);
-  color: #ffffff; padding: 1.1rem 1.4rem; border-radius: 10px; margin-bottom: 1.2rem;}
-.cv-bandeau .cv-marque {font-size: .78rem; letter-spacing: .14em; font-weight: 700; opacity: .9;}
-.cv-bandeau h1 {color: #ffffff; font-size: 1.65rem; margin: .15rem 0 .2rem 0; padding: 0;}
-.cv-bandeau p {margin: 0; opacity: .92; font-size: .95rem;}
-[data-testid="stMetric"] {border: 1px solid rgba(128,128,128,.25); border-radius: 10px;
-  padding: .7rem .9rem;}
-[data-testid="stMetricLabel"] p {font-size: .85rem;}
-.cv-pied {font-size: .8rem; opacity: .75;}
+.cv-bandeau {background: #0f172a; color: #ffffff; padding: 1.25rem 1.5rem;
+  border: 1px solid #1e293b; border-left: 5px solid #0369a1; border-radius: 12px;
+  margin-bottom: 1.25rem;}
+.cv-bandeau .cv-marque {font-size: .72rem; letter-spacing: .12em; font-weight: 700; opacity: .88;}
+.cv-bandeau h1 {color: #ffffff; font-size: clamp(1.45rem, 2.4vw, 2rem); line-height: 1.2;
+  margin: .35rem 0 .3rem 0; padding: 0;}
+.cv-bandeau p {margin: 0; color: #e2e8f0; font-size: .96rem; line-height: 1.5;}
+.cv-sidebar-brand {padding: .8rem; background: #0f172a; border: 1px solid #1e293b;
+  border-left: 4px solid #0369a1; border-radius: 10px; margin-bottom: .8rem;}
+.cv-sidebar-brand strong {font-size: 1rem; color: #ffffff; letter-spacing: .01em;}
+.cv-sidebar-brand p {font-size: .75rem; color: #e2e8f0; line-height: 1.45; margin: .35rem 0 0 0;}
+.cv-pied {font-size: .76rem; color: #334155; background: #f1f5f9; border-radius: 8px;
+  padding: .7rem; line-height: 1.5;}
+@media (max-width: 768px) {
+  .cv-bandeau {padding: 1rem 1rem; border-radius: 9px;}
+}
 </style>
 """
 
@@ -37,7 +44,8 @@ def nombre(n: float) -> str:
 
 
 def filtres_prix(df: pd.DataFrame, cle: str, multi: bool = False, defaut: str = "Gazole",
-                 avec_atypiques: bool = True) -> dict:
+                 avec_atypiques: bool = True,
+                 fraicheur_defaut: str = "≤ 7 jours (prix « à jour »)") -> dict:
     """Ligne de filtres commune : carburant(s), fraîcheur, autoroutes, prix atypiques."""
     carbs = carburants_disponibles(df)
     cols = st.columns([1.3, 1.2, 1, 1] if avec_atypiques else [1.3, 1.2, 1])
@@ -47,7 +55,8 @@ def filtres_prix(df: pd.DataFrame, cle: str, multi: bool = False, defaut: str = 
         carburant = cols[0].selectbox("Carburant", carbs,
                                       index=carbs.index(defaut) if defaut in carbs else 0,
                                       key=f"{cle}_carb")
-    fraicheur = cols[1].selectbox("Fraîcheur du prix", list(FRAICHEUR), index=2, key=f"{cle}_fr",
+    fraicheur = cols[1].selectbox("Fraîcheur du prix", list(FRAICHEUR),
+                                  index=list(FRAICHEUR).index(fraicheur_defaut), key=f"{cle}_fr",
                                   help="Ancienneté maximale de la dernière mise à jour du prix.")
     sans_autoroute = cols[2].toggle("Exclure les autoroutes", key=f"{cle}_aut",
                                     help="Les stations d'autoroute affichent souvent des prix plus élevés.")
@@ -55,6 +64,23 @@ def filtres_prix(df: pd.DataFrame, cle: str, multi: bool = False, defaut: str = 
     if avec_atypiques:
         atypiques = cols[3].toggle("Exclure les prix atypiques", key=f"{cle}_aty",
                                    help="Prix hors [Q1 − 3·IQR ; Q3 + 3·IQR] pour leur carburant.")
+    candidate = df
+    candidate = candidate[candidate["carburant"].isin(carburant if isinstance(carburant, list)
+                                                         else [carburant])]
+    if sans_autoroute:
+        candidate = candidate[candidate["type_route"] != "Autoroute"]
+    if atypiques:
+        candidate = candidate[~candidate["prix_atypique"]]
+    if FRAICHEUR[fraicheur] is not None and not candidate.empty:
+        matching = candidate[candidate["anciennete_jours"] <= FRAICHEUR[fraicheur]]
+        if matching.empty:
+            latest = candidate["date_maj"].max()
+            age = candidate["anciennete_jours"].min()
+            st.info(
+                f"Aucun prix ne respecte cette fenêtre pour le périmètre choisi. Dernier relevé : "
+                f"{latest:%d/%m/%Y} ({age:.0f} jour(s)). Choisissez « Tous les prix » pour consulter "
+                "l’instantané archivé, dont l’ancienneté reste indiquée."
+            )
     return {"carburants": carburant, "anciennete_max": FRAICHEUR[fraicheur],
             "sans_autoroute": sans_autoroute, "exclure_atypiques": atypiques,
             "libelle_fraicheur": fraicheur}
@@ -76,7 +102,8 @@ def etat_attente(nom_source: str, probleme: list[str] | None = None) -> None:
                     "(zéros initiaux conservés).")
         st.dataframe(pd.DataFrame({"Colonne": list(src["colonnes"]),
                                    "Description": list(src["colonnes"].values())}),
-                     hide_index=True, width="stretch")
+                     hide_index=True, width="stretch",
+                     alt="Tableau du schéma attendu pour le fichier de données optionnel.")
         st.code(src["exemple"], language="text")
 
 
