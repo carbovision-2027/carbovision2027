@@ -152,5 +152,5 @@ def afficher() -> None:
                 "Télécharger le rapport de décision (PDF)",
                 data=st.session_state["carbovision_report_pdf"],
                 file_name="carbovision_rapport_decision.pdf", mime="application/pdf",
-                key="copilot_download_pdf", icon=":material/download:",
+                key="copilot_download_pdf", icon=":material/download:", on_click="ignore",
             )

@@ -261,6 +261,16 @@ def generer_rapport_decision(context: dict[str, object]) -> bytes:
             ["Part maximale constatée", _pct(allocation["part_max_observee"], 100)],
             ["Capacité totale sous les plafonds", _eur(allocation["capacite_totale_eur"])],
         ]
+        if allocation.get("plafond_budget_region") is not None:
+            allocation_rows.extend([
+                ["Plafond choisi par region", _pct(allocation["plafond_budget_region"], 100)],
+                ["Part regionale maximale observee", _pct(allocation.get("part_region_max_observee", 0), 100)],
+            ])
+        if allocation.get("exposition_brute_modelee_eur_total") is not None:
+            allocation_rows.append([
+                "Exposition brute proxy des communes candidates",
+                _eur(allocation["exposition_brute_modelee_eur_total"]),
+            ])
         story.append(_table(allocation_rows, [94 * mm, 80 * mm]))
         story.append(Spacer(1, 3 * mm))
         strategy_rows = [["Stratégie", "Alloué", "Reliquat", "Part objectif"]]
@@ -277,7 +287,7 @@ def generer_rapport_decision(context: dict[str, object]) -> bytes:
         if len(strategy_rows) > 1:
             story.append(_table(strategy_rows, [63 * mm, 40 * mm, 40 * mm, 31 * mm]))
         story.append(Paragraph(
-            "Objectif modélisé : maximiser la somme de s_i C_i ln(1 + x_i/C_i), sous contrainte de budget et de bornes territoriales. "
+            f"Objectif modélisé : {_safe(allocation['formulation'])} "
             "Le Gini mesure la concentration entre les communes candidates; il ne mesure pas l'équité entre personnes. "
             "L'enveloppe n'est ni un nombre de bénéficiaires ni une estimation de réduction de dépenses.",
             styles["small"]))

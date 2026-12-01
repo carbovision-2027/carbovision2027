@@ -54,6 +54,14 @@ def test_preparer_candidats_exclut_communes_sans_population_positive(communes, g
     assert "09001" not in set(result["candidates"]["code_insee"])
 
 
+def test_preparer_candidats_retains_region_codes_for_france_and_department_scopes(communes, geojson, weights):
+    france = preparer_candidats(communes, geojson, "France entière", None, weights, 0, 0, 10)
+    department = preparer_candidats(communes, geojson, "Département", "01", weights, 0, 0, 10)
+
+    assert france["candidates"]["code_region"].notna().all()
+    assert set(department["candidates"]["code_region"]) == {"11"}
+
+
 def test_preparer_candidats_valide_les_codes_et_seuils(communes, geojson, weights):
     with pytest.raises(ValueError, match="code géographique"):
         preparer_candidats(communes, geojson, "Département", None, weights, 0, 0, 10)

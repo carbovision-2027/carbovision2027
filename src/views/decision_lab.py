@@ -225,6 +225,14 @@ def _laboratoire_scenarios() -> None:
         st.error("Donnez un poids positif à au moins un indicateur.")
         return
 
+    communes, problems = charger_communes_completes()
+    if communes is None:
+        ui.etat_attente("communes", problems)
+        return
+    geojson = charger_geojson_communes()
+    if geojson is None:
+        st.session_state.pop("lab_regional_share", None)
+
     g1, g2, g3 = st.columns(3)
     minimum_population = g1.select_slider(
         "Population minimale", [0, 500, 1_000, 2_000, 5_000, 10_000], value=1_000,
@@ -235,23 +243,25 @@ def _laboratoire_scenarios() -> None:
     maximum_candidates = g3.slider("Maximum de communes candidates", 10, 200, 100, 10,
                                    key="lab_scenario_candidates")
     b1, b2, b3 = st.columns(3)
-    cap_per_resident = b1.number_input("Plafond territorial (€/résident/an)", 0.0, 500.0, 100.0,
+    cap_per_resident = b1.number_input("Plafond territorial par résident (€)", 0.0, 500.0, 100.0,
                                        step=10.0, key="lab_cap_resident")
     max_share = b2.slider("Part maximale du budget par commune (%)", 1, 100, 5, 1,
                           key="lab_max_share")
     minimum_grant = b3.number_input("Plancher par commune candidate (€)", 0.0, 100_000.0, 0.0,
                                     step=1_000.0, key="lab_min_grant")
+    regional_share_pct = st.slider(
+        "Part maximale du budget par r\u00e9gion (%)", 1, 100, 100, 1,
+        key="lab_regional_share", disabled=geojson is None,
+        help=("Le m\u00eame plafond s'applique aux r\u00e9gions repr\u00e9sent\u00e9es et aux cinq strat\u00e9gies. "
+              "Un plafond peut limiter les priorit\u00e9s ou laisser un reliquat."),
+    )
+    if geojson is None:
+        st.caption("Les contours communaux manquent : le plafond r\u00e9gional est indisponible.")
     st.caption(
         "La normalisation min-max est recalculée dans chaque périmètre avant le seuil et le top-N. "
         "Les communes sans les trois indicateurs complets sont exclues sans imputation. "
         "Le même objectif et les mêmes règles sont appliqués à chaque scénario."
     )
-
-    communes, problems = charger_communes_completes()
-    if communes is None:
-        ui.etat_attente("communes", problems)
-        return
-    geojson = charger_geojson_communes()
 
     comparisons = []
     summaries = []
@@ -274,11 +284,12 @@ def _laboratoire_scenarios() -> None:
                 plafond_eur_par_resident=float(cap_per_resident),
                 part_max_budget=float(max_share / 100),
                 plancher_eur=float(minimum_grant),
+                part_max_budget_region=float(regional_share_pct / 100),
             )
             result = opt.comparer_allocations(candidates, controls, candidates[opt.SCORE_PERSONNALISE])
             if not all(result[key] for key in (
                 "controle_budget_ok", "controle_plafonds_ok", "controle_planchers_ok",
-                "controle_reconciliation_ok",
+                "controle_regions_ok", "controle_reconciliation_ok",
             )):
                 raise ValueError("un contrôle indépendant des contraintes a échoué")
         except (ValueError, opt.AllocationInfeasibleError) as exc:
@@ -307,6 +318,7 @@ def _laboratoire_scenarios() -> None:
             "strategie_recommandee": winner["strategie_fr"],
             "part_objectif_pct": winner["part_objectif_pct"],
             "gini_communal": winner["gini_enveloppes_communales"],
+            "part_region_max_budget_pct": winner["part_region_max_budget_observee"] * 100,
         })
 
     if errors:
@@ -327,6 +339,7 @@ def _laboratoire_scenarios() -> None:
             "reste_eur": st.column_config.NumberColumn("Budget restant (€)", format="%.0f"),
             "part_objectif_pct": st.column_config.NumberColumn("Part de l’objectif (%)", format="%.2f"),
             "gini_communal": st.column_config.NumberColumn("Gini des enveloppes", format="%.3f"),
+            "part_region_max_budget_pct": st.column_config.NumberColumn("Part max. region (%)", format="%.1f"),
         },
     )
     ui.note(
@@ -349,10 +362,11 @@ def _laboratoire_scenarios() -> None:
                     alt="Comparaison des cinq stratégies selon leur part de l’objectif de répartition théorique, avec budget, communes financées et Gini en infobulle.")
     display = strategy_results[["scenario", "strategie_fr", "allocation_eur", "reste_budget_eur",
                                 "part_objectif_pct", "communes_financees",
-                                "gini_enveloppes_communales"]].rename(columns={
+                                "gini_enveloppes_communales", "part_region_max_budget_observee"]].rename(columns={
         "scenario": "Scénario", "strategie_fr": "Stratégie", "allocation_eur": "Alloué (€)",
         "reste_budget_eur": "Reliquat (€)", "part_objectif_pct": "Objectif théorique (%)",
         "communes_financees": "Communes financées", "gini_enveloppes_communales": "Gini communal",
+        "part_region_max_budget_observee": "Part max. region",
     })
     st.dataframe(display, hide_index=True, width="stretch",
                  alt="Résultats détaillés des stratégies sous les mêmes hypothèses et contraintes.")
@@ -402,7 +416,8 @@ def _laboratoire_scenarios() -> None:
                     "priority_threshold": float(minimum_priority),
                     "maximum_candidates": int(maximum_candidates)},
         "constraints": {"cap_per_resident_eur": float(cap_per_resident),
-                        "maximum_budget_share": float(max_share / 100),
+                        "maximum_budget_share_per_commune": float(max_share / 100),
+                        "maximum_budget_share_per_region": float(regional_share_pct / 100),
                         "minimum_allocation_eur": float(minimum_grant)},
         "scenario_summaries": _records_for_json(summary),
         "strategy_comparisons": _records_for_json(strategy_results),

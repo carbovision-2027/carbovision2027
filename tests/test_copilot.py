@@ -54,11 +54,33 @@ def test_allocation_tool_checks_budget_conservation():
         "communes_candidates": 3, "strategies": [], "gini": 0.2,
         "communes_financees": 3, "part_max_observee": 0.5,
         "capacite_totale_eur": 120, "sensitivity": [],
+        "plafond_budget_region": 0.6, "part_region_max_observee": 0.55,
     }}
-    assert copilot.executer_outil("allocation_summary", {}, context)["available"] is True
+    summary = copilot.executer_outil("allocation_summary", {}, context)
+    assert summary["available"] is True
+    assert summary["plafond_budget_region"] == pytest.approx(0.6)
+    assert "60.0 %" in summary["regional_limit"]
     context["allocation_result"]["reste_eur"] = 11
     with pytest.raises(copilot.ToolInputError, match="conservation"):
         copilot.executer_outil("allocation_summary", {}, context)
+
+
+def test_allocation_tool_describes_exposure_objective_and_limits():
+    context = {"allocation_result": {
+        "budget_eur": 100, "alloue_eur": 90, "reste_eur": 10,
+        "communes_candidates": 3, "strategies": [], "gini": 0.2,
+        "communes_financees": 3, "part_max_observee": 0.5,
+        "capacite_totale_eur": 120, "sensitivity": [],
+        "objectif_type": "benefice_pondere_exposition_proxy",
+        "exposition_brute_modelee_eur_total": 250,
+    }}
+
+    summary = copilot.executer_outil("allocation_summary", {}, context)
+
+    assert summary["objectif_type"] == "benefice_pondere_exposition_proxy"
+    assert "exposition_i" in summary["formulation"]
+    assert summary["exposition_brute_modelee_eur_total"] == 250
+    assert "nombre de ménages éligibles" in summary["limits"]
 
 
 def test_commune_profile_tool_uses_complete_cases_and_source_vintages(monkeypatch):

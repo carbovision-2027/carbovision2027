@@ -6,12 +6,16 @@ Jamais de données fictives : une source indisponible fait échouer l'import.
 from __future__ import annotations
 import argparse
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
+import math
+import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -28,6 +32,86 @@ FUEL_URLS = ["https://donnees.roulez-eco.fr/opendata/annee/2025",
              "https://donnees.roulez-eco.fr/opendata/annee"]
 FUEL_CODES = {"1": "Gazole", "2": "SP95", "3": "E85",
               "4": "GPLc", "5": "E10", "6": "SP98"}
+IMPORTER_VERSION = "2026-11-30.1"
+SOURCE_OUTPUTS = {
+    "communes": ("insee/communes.geojson",),
+    "regions": ("insee/regions.geojson",),
+    "revenus": ("insee/communes_revenus.csv",),
+    "mobilite": ("insee/communes_mobilite.csv",),
+    "motorisation": ("insee/communes_motorisation.csv",),
+    "historique": ("historique/prix_historique.csv",),
+}
+CSV_CONTRACTS = {
+    "insee/communes_revenus.csv": {
+        "columns": {"code_insee", "nom_commune", "code_departement", "population",
+                    "revenu_median_uc", "taux_pauvrete", "annee"},
+        "minimum_rows": 20_000,
+        "unique": ("code_insee",),
+        "numeric": {"population": "nonnegative", "revenu_median_uc": "nonnegative",
+                    "taux_pauvrete": "percent"},
+    },
+    "insee/communes_mobilite.csv": {
+        "columns": {"code_insee", "actifs_occupes", "part_voiture_travail", "annee"},
+        "minimum_rows": 25_000,
+        "unique": ("code_insee",),
+        "numeric": {"actifs_occupes": "nonnegative", "part_voiture_travail": "percent"},
+    },
+    "insee/communes_motorisation.csv": {
+        "columns": {"code_insee", "residences_principales",
+                    "residences_principales_avec_voiture", "taux_motorisation",
+                    "annee_motorisation"},
+        "minimum_rows": 30_000,
+        "unique": ("code_insee",),
+        "numeric": {"residences_principales": "nonnegative",
+                    "residences_principales_avec_voiture": "nonnegative",
+                    "taux_motorisation": "percent"},
+    },
+    "historique/prix_historique.csv": {
+        "columns": {"id_station", "date_maj", "carburant", "prix_eur_litre"},
+        "minimum_rows": 1_000,
+        "unique": ("id_station", "date_maj", "carburant"),
+        "numeric": {"prix_eur_litre": "fuel_price"},
+    },
+}
+SOURCE_URLS = {
+    "insee/communes.geojson": (GEO_URL,),
+    "insee/regions.geojson": (GEO_REG_URL,),
+    "insee/communes_revenus.csv": (
+        API_URL + "DS_FILOSOFI_CC", API_URL + "DS_POPULATIONS_HISTORIQUES"),
+    "insee/communes_mobilite.csv": (MOB_URL,),
+    "insee/communes_motorisation.csv": (API_URL + "DS_RP_LOGEMENT_PRINC",),
+    "historique/prix_historique.csv": tuple(FUEL_URLS),
+}
+OUTPUT_METADATA = {
+    "insee/communes.geojson": {
+        "reference_period": "2026", "geography": "commune, contours simplifiés",
+        "unit": "commune geometry", "transformation": "Source GeoJSON conservée après validation des codes et géométries.",
+    },
+    "insee/regions.geojson": {
+        "reference_period": "2026", "geography": "région et territoire",
+        "unit": "region geometry", "transformation": "Source GeoJSON conservée après validation des codes et libellés.",
+    },
+    "insee/communes_revenus.csv": {
+        "reference_period": "2023", "geography": "commune, diffusion Filosofi",
+        "unit": "niveau de vie €/UC/an; taux de pauvreté %; population personnes",
+        "transformation": "MED_SL, PR_MD60 et PMUN alignés par code INSEE; valeurs masquées restent manquantes.",
+    },
+    "insee/communes_mobilite.csv": {
+        "reference_period": "2022", "geography": "IRIS 2024 agrégé à la commune",
+        "unit": "actifs occupés personnes; part voiture %",
+        "transformation": "Sommes des effectifs IRIS par commune; taux recalculé après agrégation.",
+    },
+    "insee/communes_motorisation.csv": {
+        "reference_period": "2023", "geography": "commune, COG 2026",
+        "unit": "résidences principales estimées; part avec voiture %",
+        "transformation": "Effectifs C_GE1 et _T alignés par code INSEE; dénominateur nul reste manquant.",
+    },
+    "historique/prix_historique.csv": {
+        "reference_period": "2025–date d'import", "geography": "stations, préfixe départemental de code postal",
+        "unit": "prix €/L, observation hebdomadaire reconstruite",
+        "transformation": "Cinq stations choisies par hash et prix en vigueur reporté jusqu'au prochain relevé.",
+    },
+}
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": "CARBOVISION2027/1.0 (academic open data)"})
 
@@ -41,13 +125,23 @@ def telecharger(url, timeout=240):
     return r.content
 
 
+def _display_path(path: Path) -> str:
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        try:
+            return (Path("staging") / path.relative_to(DATA)).as_posix()
+        except ValueError:
+            return path.name
+
+
 def exporter(df, name):
     if df.empty:
         raise ValueError("Résultat vide: " + name)
     path = DATA / name
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(path, sep=";", decimal=",", encoding="utf-8", index=False, na_rep="")
-    print(f"OK: {path.relative_to(ROOT)} — {len(df)} lignes", flush=True)
+    print(f"OK: {_display_path(path)} — {len(df)} lignes", flush=True)
 
 
 def code_insee(value):
@@ -75,7 +169,7 @@ def communes():
     dest = DATA / "insee/communes.geojson"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(raw)
-    print(f"OK: {dest.relative_to(ROOT)} — {len(feats)} communes")
+    print(f"OK: {_display_path(dest)} — {len(feats)} communes")
 
 
 def regions():
@@ -92,7 +186,7 @@ def regions():
     dest = DATA / "insee/regions.geojson"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(raw)
-    print(f"OK: {dest.relative_to(ROOT)} — {len(features)} régions/territoires")
+    print(f"OK: {_display_path(dest)} — {len(features)} régions/territoires")
 
 
 def melodi(dataset, dimension, code):
@@ -296,15 +390,318 @@ def historique():
     print("IMPORTANT:", len(selected), "stations échantillonnées, historique NON exhaustif")
 
 
+def _valid_position(value) -> bool:
+    if (not isinstance(value, list) or len(value) < 2
+            or any(not isinstance(item, (int, float)) or isinstance(item, bool) for item in value)):
+        return False
+    position = [float(item) for item in value]
+    return (all(math.isfinite(item) for item in position)
+            and -180 <= position[0] <= 180 and -90 <= position[1] <= 90)
+
+
+def _valid_line(value) -> bool:
+    return isinstance(value, list) and len(value) >= 2 and all(_valid_position(position) for position in value)
+
+
+def _valid_polygon(value) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    for ring in value:
+        if not isinstance(ring, list) or len(ring) < 4 or not all(_valid_position(position) for position in ring):
+            return False
+        if ring[0][:2] != ring[-1][:2]:
+            return False
+    return True
+
+
+def _valid_geometry(geometry) -> bool:
+    if not isinstance(geometry, dict):
+        return False
+    geometry_type = geometry.get("type")
+    if geometry_type == "GeometryCollection":
+        children = geometry.get("geometries")
+        return isinstance(children, list) and all(_valid_geometry(item) for item in children)
+    coordinates = geometry.get("coordinates")
+    if geometry_type == "Point":
+        return _valid_position(coordinates)
+    if geometry_type == "MultiPoint":
+        return isinstance(coordinates, list) and bool(coordinates) and all(_valid_position(pos) for pos in coordinates)
+    if geometry_type == "LineString":
+        return _valid_line(coordinates)
+    if geometry_type == "MultiLineString":
+        return isinstance(coordinates, list) and bool(coordinates) and all(_valid_line(line) for line in coordinates)
+    if geometry_type == "Polygon":
+        return _valid_polygon(coordinates)
+    if geometry_type == "MultiPolygon":
+        return isinstance(coordinates, list) and bool(coordinates) and all(_valid_polygon(poly) for poly in coordinates)
+    return False
+
+
+def _validate_staged_file(relative: str, path: Path) -> dict[str, object]:
+    """Validate the staged file against the application-facing contract."""
+    if relative.endswith(".geojson"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        features = data.get("features", [])
+        minimum = 30_000 if relative.endswith("communes.geojson") else 20
+        if data.get("type") != "FeatureCollection" or len(features) < minimum:
+            raise ValueError(f"GeoJSON insuffisant ou invalide : {relative} ({len(features)} objets)")
+        codes = [feature.get("properties", {}).get("code") for feature in features]
+        if any(not value for value in codes) or len(codes) != len(set(codes)):
+            raise ValueError(f"Codes absents ou dupliqués dans {relative}")
+        if relative.endswith("regions.geojson") and any(
+            not feature.get("properties", {}).get("nom") for feature in features
+        ):
+            raise ValueError("Noms de régions manquants dans le GeoJSON")
+        if any(not _valid_geometry(feature.get("geometry")) for feature in features):
+            raise ValueError(f"Géométrie GeoJSON absente ou invalide dans {relative}")
+        if relative.endswith("communes.geojson"):
+            if any(not isinstance(value, str) or code_insee(value) != value for value in codes):
+                raise ValueError("Code INSEE communal non canonique dans le GeoJSON")
+        return {"path": relative, "features": len(features), "sha256": _sha256_file(path)}
+
+    contract = CSV_CONTRACTS.get(relative)
+    if contract is None:
+        raise ValueError(f"Aucun contrat d'import défini pour {relative}")
+    frame = pd.read_csv(path, sep=";", decimal=",", dtype=str, encoding="utf-8-sig",
+                        keep_default_na=True, low_memory=False)
+    missing_columns = contract["columns"] - set(frame.columns)
+    if missing_columns:
+        raise ValueError(f"Colonnes absentes dans {relative} : {', '.join(sorted(missing_columns))}")
+    if frame.empty:
+        raise ValueError(f"CSV vide : {relative}")
+    for key in contract["unique"]:
+        if frame[key].isna().any() or frame[key].astype(str).str.strip().eq("").any():
+            raise ValueError(f"Identifiant vide dans {relative} : {key}")
+        if frame.duplicated(list(contract["unique"])).any():
+            raise ValueError(f"Clé dupliquée dans {relative} : {', '.join(contract['unique'])}")
+    if "code_insee" in frame:
+        normalized = frame["code_insee"].map(code_insee)
+        if normalized.ne(frame["code_insee"].astype(str).str.strip().str.upper()).any():
+            raise ValueError(f"Codes INSEE non canoniques dans {relative}")
+    if len(frame) < contract["minimum_rows"]:
+        raise ValueError(
+            f"Couverture insuffisante dans {relative}: {len(frame)} lignes "
+            f"(minimum {contract['minimum_rows']})"
+        )
+
+    numeric: dict[str, pd.Series] = {}
+    for column, rule in contract["numeric"].items():
+        raw = frame[column].fillna("").astype(str).str.strip()
+        values = pd.to_numeric(raw.str.replace(",", ".", regex=False), errors="coerce")
+        if (raw.ne("") & values.isna()).any():
+            raise ValueError(f"Valeur numérique invalide dans {relative} : {column}")
+        numeric[column] = values
+        present = values.dropna()
+        if rule == "nonnegative" and (present < 0).any():
+            raise ValueError(f"Valeur négative interdite dans {relative} : {column}")
+        if rule == "percent" and (~present.between(0, 100)).any():
+            raise ValueError(f"Pourcentage hors de 0–100 dans {relative} : {column}")
+        if rule == "fuel_price" and (~present.between(0.1, 5)).any():
+            raise ValueError(f"Prix carburant hors de 0,1–5 €/L dans {relative}")
+    if relative == "insee/communes_motorisation.csv":
+        total = numeric["residences_principales"]
+        with_car = numeric["residences_principales_avec_voiture"]
+        invalid = total.notna() & with_car.notna() & ((with_car < 0) | (with_car > total + 1e-6))
+        if invalid.any():
+            raise ValueError("Effectifs de résidences incohérents dans le CSV de motorisation")
+    if relative == "historique/prix_historique.csv":
+        dates = pd.to_datetime(frame["date_maj"], errors="coerce")
+        if dates.isna().any() or frame["id_station"].isna().any() or frame["carburant"].isna().any():
+            raise ValueError("Identifiant, date ou carburant absent du panel historique")
+    return {"path": relative, "rows": len(frame), "sha256": _sha256_file(path)}
+
+
+def _sha256_file(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _diagnostiquer_jointures(stage: Path, generated: list[str]) -> list[dict[str, object]]:
+    geometry_path = stage / "insee/communes.geojson"
+    if not geometry_path.is_file():
+        return []
+    features = json.loads(geometry_path.read_text(encoding="utf-8"))["features"]
+    geometry_codes = {feature["properties"]["code"] for feature in features}
+    diagnostics = []
+    for relative in generated:
+        if not relative.startswith("insee/") or not relative.endswith(".csv"):
+            continue
+        codes_frame = pd.read_csv(stage / relative, sep=";", dtype={"code_insee": str},
+                                  usecols=["code_insee"], encoding="utf-8-sig")
+        data_codes = set(codes_frame["code_insee"].dropna().astype(str))
+        matched = len(geometry_codes & data_codes)
+        diagnostics.append({
+            "data_file": relative,
+            "geometry_communes": len(geometry_codes),
+            "data_communes": len(data_codes),
+            "matched_communes": matched,
+            "data_codes_without_geometry": len(data_codes - geometry_codes),
+            "geometry_without_data_code": len(geometry_codes - data_codes),
+            "data_match_pct": 100 * matched / len(data_codes) if data_codes else 0.0,
+        })
+    return diagnostics
+
+
+def _adopter_atomiquement(stage: Path, target: Path, relative_paths: list[str],
+                          backup_root: Path) -> None:
+    """Atomically replace individual files and roll back all earlier replacements on failure."""
+    committed: list[tuple[Path, Path | None]] = []
+    ordered = [rel for rel in relative_paths if rel != "import_manifest.json"]
+    if "import_manifest.json" in relative_paths:
+        ordered.append("import_manifest.json")
+    try:
+        for relative in ordered:
+            source = stage / relative
+            destination = (target / relative).resolve()
+            destination.relative_to(target)
+            if not source.is_file():
+                raise ValueError(f"Fichier staged absent : {relative}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            backup = None
+            if destination.exists():
+                backup = backup_root / relative
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(destination, backup)
+            os.replace(source, destination)
+            committed.append((destination, backup))
+    except BaseException as exc:
+        rollback_errors: list[str] = []
+        for destination, backup in reversed(committed):
+            try:
+                if backup is not None and backup.exists():
+                    os.replace(backup, destination)
+                else:
+                    destination.unlink(missing_ok=True)
+            except OSError as rollback_exc:
+                rollback_errors.append(f"{destination}: {rollback_exc}")
+        if rollback_errors:
+            raise RuntimeError(
+                "Échec de l'import et restauration incomplète : " + "; ".join(rollback_errors)
+            ) from exc
+        raise
+
+
+SOURCE_FUNCTIONS = {
+    "communes": communes,
+    "regions": regions,
+    "revenus": revenus,
+    "mobilite": mobilite,
+    "motorisation": motorisation,
+    "historique": historique,
+}
+
+
+def executer_import(sources: list[str], dry_run: bool = False,
+                    target_dir: Path | str | None = None,
+                    staging_output: Path | str | None = None) -> dict[str, object]:
+    """Stage, validate, and optionally adopt official-source outputs as one rollback-safe batch."""
+    global DATA
+    valid_sources = set(SOURCE_OUTPUTS)
+    if not sources or any(source not in valid_sources for source in sources):
+        raise ValueError("La liste des sources est vide ou contient une source inconnue.")
+    if len(sources) != len(set(sources)):
+        raise ValueError("Une même source ne peut être importée plusieurs fois dans un lot.")
+    if staging_output is not None and not dry_run:
+        raise ValueError("--staging-output n'est autorisé qu'avec --dry-run.")
+
+    target = Path(target_dir or DATA).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging_destination = Path(staging_output).resolve() if staging_output is not None else None
+    if staging_destination is not None:
+        if staging_destination == target or target in staging_destination.parents:
+            raise ValueError("Le staging de revue doit se trouver hors du répertoire dataset.")
+        if staging_destination.exists():
+            raise FileExistsError(f"Le staging de revue existe déjà : {staging_destination}")
+
+    with tempfile.TemporaryDirectory(prefix="carbovision-import-", dir=target.parent) as temp_name:
+        temporary_root = Path(temp_name)
+        stage = temporary_root / "dataset"
+        backup_root = temporary_root / "backup"
+        stage.mkdir()
+        copied_dependencies: set[str] = set()
+        commune_geo = "insee/communes.geojson"
+        if "revenus" in sources and "communes" not in sources:
+            existing_geo = target / commune_geo
+            if existing_geo.is_file():
+                (stage / commune_geo).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(existing_geo, stage / commune_geo)
+                copied_dependencies.add(commune_geo)
+
+        previous_data = DATA
+        try:
+            DATA = stage
+            for source in sources:
+                print("\n===", source, "===", flush=True)
+                SOURCE_FUNCTIONS[source]()
+        finally:
+            DATA = previous_data
+
+        for source in sources:
+            for relative in SOURCE_OUTPUTS[source]:
+                if not (stage / relative).is_file():
+                    raise ValueError(f"La source {source} n'a pas produit le fichier attendu : {relative}")
+
+        generated = sorted(
+            path.relative_to(stage).as_posix()
+            for path in stage.rglob("*")
+            if path.is_file() and path.relative_to(stage).as_posix() not in copied_dependencies
+        )
+        if not generated:
+            raise ValueError("Aucun fichier de données n'a été produit.")
+        file_records = []
+        for relative in generated:
+            record = _validate_staged_file(relative, stage / relative)
+            record["source_urls"] = list(SOURCE_URLS.get(relative, ()))
+            record.update(OUTPUT_METADATA[relative])
+            file_records.append(record)
+
+        extracted_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        manifest: dict[str, object] = {
+            "format_version": 1,
+            "importer_version": IMPORTER_VERSION,
+            "status": "dry_run_validated" if dry_run else "adopted",
+            "generated_at_utc": extracted_at,
+            "sources": list(sources),
+            "outputs": file_records,
+            "join_diagnostics": _diagnostiquer_jointures(stage, generated),
+            "notes": [
+                "Le manifest décrit uniquement les fichiers validés dans ce lot.",
+                "Les données historiques de carburant sont un panel hebdomadaire échantillonné, non exhaustif.",
+            ],
+        }
+        manifest_path = stage / "import_manifest.json"
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        relative_paths = [*generated, "import_manifest.json"]
+
+        if staging_destination is not None:
+            staging_destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(stage, staging_destination)
+        if dry_run:
+            print(json.dumps(manifest, ensure_ascii=False, indent=2), flush=True)
+            return manifest
+
+        _adopter_atomiquement(stage, target, relative_paths, backup_root)
+        print("Import validé et adopté; manifest :", target / "import_manifest.json", flush=True)
+        return manifest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", nargs="+",
                         choices=["communes", "regions", "revenus", "mobilite", "motorisation", "historique"],
                         default=["communes", "regions", "revenus", "mobilite", "motorisation", "historique"])
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Télécharge en staging, valide les schémas et n'adopte aucun fichier dans dataset/.")
+    parser.add_argument("--target-dir", type=Path, default=DATA,
+                        help="Répertoire de données cible (dataset/ par défaut).")
+    parser.add_argument("--staging-output", type=Path,
+                        help="Copie le staging validé vers un nouveau dossier hors dataset/ (avec --dry-run seulement).")
     args = parser.parse_args()
-    for source in args.sources:
-        print("\n===", source, "===", flush=True)
-        globals()[source]()
+    executer_import(args.sources, dry_run=args.dry_run, target_dir=args.target_dir,
+                    staging_output=args.staging_output)
     print("Terminé — interpréter les résultats avec docs/SOURCES_IMPORT.md")
 
 

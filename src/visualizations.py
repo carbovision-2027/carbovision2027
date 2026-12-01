@@ -229,7 +229,7 @@ def carte_allocations_communes(df: pd.DataFrame, geojson: dict,
         },
         labels={
             "code_insee": "Code INSEE",
-            "allocation_optimisee_eur": "Enveloppe territoriale annuelle (€)",
+            "allocation_optimisee_eur": "Enveloppe territoriale (€)",
             "population": "Population de référence (personnes)",
             "priorite_personnalisee": "Score de priorité (0–1)",
             "allocation_par_resident_eur": "Enveloppe par résident (€)",
@@ -259,7 +259,7 @@ def carte_allocations_communes(df: pd.DataFrame, geojson: dict,
     fig.update_traces(marker_line_width=0.45, marker_line_color="white")
     fig.update_layout(
         margin=dict(l=0, r=0, t=8, b=0), height=hauteur,
-        coloraxis_colorbar=dict(title="Enveloppe<br>annuelle (€)", thickness=12, len=0.7),
+        coloraxis_colorbar=dict(title="Enveloppe<br>territoriale (€)", thickness=12, len=0.7),
     )
     return fig
 

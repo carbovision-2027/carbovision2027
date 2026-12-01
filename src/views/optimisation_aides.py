@@ -9,7 +9,8 @@ import plotly.express as px
 import streamlit as st
 
 from src import cleaning, optimization as opt, simulation as sim, ui, visualizations as viz
-from src.data_loader import charger_communes_completes, charger_geojson_communes, charger_geojson_dep, charger_source
+from src.data_loader import (charger_communes_completes, charger_geojson_communes,
+                              charger_geojson_dep, charger_geojson_regions, charger_source)
 from src.territories import code_region_par_commune
 
 STRATEGIES = {
@@ -37,6 +38,15 @@ def _sous_geojson(geojson: dict, codes: set[str]) -> dict:
 
 def _euro(value: float, decimals: int = 0) -> str:
     return f"{value:,.{decimals}f}".replace(",", " ").replace(".", ",") + " €"
+
+
+def _euro_compact(value: float) -> str:
+    absolute = abs(float(value))
+    if absolute >= 1_000_000:
+        return _euro(value / 1_000_000, 1).replace(" €", " M€")
+    if absolute >= 1_000:
+        return _euro(value / 1_000, 1).replace(" €", " k€")
+    return _euro(value)
 
 
 def _format_percent(value: float, decimals: int = 1) -> str:
@@ -67,8 +77,12 @@ def _allocation_quartiles(detail: pd.DataFrame, budget_eur: float) -> pd.DataFra
 
 
 def _sensibilite(candidates: pd.DataFrame, controls: opt.AllocationControls,
-                 weights: dict[str, float], baseline: dict[str, object]) -> pd.DataFrame:
-    return opt.sensibilite_ponderations(candidates, controls, weights, baseline, variation=0.2)
+                 weights: dict[str, float], baseline: dict[str, object],
+                 burden_proxy_eur: pd.Series | None = None) -> pd.DataFrame:
+    return opt.sensibilite_ponderations(
+        candidates, controls, weights, baseline, variation=0.2,
+        burden_proxy_eur=burden_proxy_eur,
+    )
 
 
 def afficher() -> None:
@@ -78,8 +92,8 @@ def afficher() -> None:
     )
     st.warning(
         "**Scénario territorial, pas attribution individuelle.** Les données ne contiennent ni nombre de ménages "
-        "éligibles par commune, ni aides observées. Une enveloppe n'est donc pas une liste de bénéficiaires et "
-        "l'objectif ci-dessous n'est pas une estimation d'euros de carburant économisés.",
+        "éligibles par commune, ni aides observées. Le mode exposition applique à chaque résidence motorisée "
+        "un profil d'usage hypothétique; il ne mesure ni les dépenses réelles ni les économies d'aide.",
         icon=":material/gavel:",
     )
 
@@ -125,6 +139,7 @@ def afficher() -> None:
     mobility, _ = charger_source("mobilite")
     income_years = _annees(communes)
     mobility_years = _annees(mobility)
+    motorization_years = _annees(communes, "annee_motorisation")
 
     st.subheader("1 · Objectif de priorité")
     w1, w2, w3 = st.columns(3)
@@ -158,15 +173,20 @@ def afficher() -> None:
     scoped = communes.copy()
     scoped["population"] = pd.to_numeric(scoped["population"], errors="coerce")
     scoped = scoped[scoped["population"].ge(min_population)]
+    geojson_communes = charger_geojson_communes()
+    region_lookup = (code_region_par_commune(geojson_communes)
+                    if geojson_communes is not None else pd.DataFrame(columns=["code_insee", "code_region"]))
+    if not region_lookup.empty:
+        scoped["code_insee"] = scoped["code_insee"].astype(str)
+        scoped = scoped.merge(region_lookup, on="code_insee", how="left", validate="one_to_one")
+    else:
+        scoped["code_region"] = pd.NA
     scenario_departments: list[str] = []
     if scenario is not None and scenario.geographic_scope != "France entière":
         if scenario.geographic_scope == "Département":
             scenario_departments = [str(scenario.geographic_code)]
         else:
-            geojson = charger_geojson_communes()
-            if geojson is not None:
-                region_lookup = code_region_par_commune(geojson)
-                scoped = scoped.merge(region_lookup, on="code_insee", how="left", validate="one_to_one")
+            if geojson_communes is not None and not region_lookup.empty:
                 scenario_departments = sorted(
                     scoped.loc[scoped["code_region"].astype(str).str.zfill(2).eq(scenario.geographic_code),
                                "code_departement"].dropna().astype(str).unique()
@@ -240,10 +260,54 @@ def afficher() -> None:
             f"- Dépendance automobile : INSEE RP **{mobility_years}**, part des actifs occupés allant travailler en voiture; "
             "cela ne représente pas tous les déplacements.\n"
             "- Contours communaux : millésime **2026**; les millésimes et géographies des indicateurs diffèrent.\n"
-            "- Le champ `taux_motorisation` du fichier mobilité est entièrement manquant dans les données actuelles; "
-            "il n'entre pas dans ce score.\n"
+            f"- Motorisation RP **{motorization_years}** : le nombre de résidences principales avec voiture sert "
+            "uniquement au proxy d'exposition lorsqu'il est activé; les valeurs manquantes ne sont pas imputées. "
+            "Il n'entre pas dans le score de vulnérabilité.\n"
             "- Les données communales agrégées ne décrivent pas les ménages modestes automobilistes individuellement; "
             "l'association entre variables ne prouve pas un effet causal."
+        )
+
+    use_exposure_proxy = st.toggle(
+        "Utiliser l'exposition brute modélisée comme plafond et objectif",
+        value=scenario is not None,
+        disabled=scenario is None,
+        help=("Le scénario de prix, de distance et de consommation transmis par le simulateur est appliqué "
+              "uniformément aux résidences principales INSEE avec voiture. Cette exposition n'est pas un "
+              "nombre de ménages éligibles ni une dépense observée."),
+        key="allocation_use_exposure_proxy",
+    )
+    burden_proxy = None
+    if scenario is None:
+        st.caption("Transmettez un scénario depuis le simulateur pour activer le plafond d'exposition.")
+    elif use_exposure_proxy:
+        count_column = "residences_principales_avec_voiture"
+        if count_column not in candidates:
+            st.error("La source INSEE de motorisation ne fournit pas le décompte requis; l'optimisation est arrêtée.")
+            return
+        missing_exposure = candidates[count_column].isna()
+        if missing_exposure.any():
+            st.warning(
+                f"{int(missing_exposure.sum())} commune(s) candidate(s) sans décompte de résidences motorisées "
+                "sont exclues de ce mode; aucune valeur n'est imputée."
+            )
+            candidates = candidates.loc[~missing_exposure].copy()
+        if candidates.empty:
+            st.warning("Aucune commune candidate ne dispose du décompte de motorisation requis.")
+            return
+        try:
+            burden_proxy = sim.calculer_exposition_brute_motorisee(candidates, scenario)
+        except ValueError as exc:
+            st.error(f"Impossible de calculer le proxy d'exposition : {exc}")
+            return
+        gross_scenario = sim.simuler_scenario(scenario)
+        st.info(
+            f"Exposition brute hypothétique par résidence motorisée : "
+            f"{gross_scenario['gross_period_eur']:,.2f} € sur {scenario.duration_months} mois. "
+            f"Effectif de résidences motorisées : INSEE RP **{motorization_years}**, valeur estimée et agrégée. "
+            "L'application n'observe pas le kilométrage, le véhicule, "
+            "le revenu ni l'éligibilité des ménages concernés. L'aide individuelle du simulateur n'est pas "
+            "déduite de ce plafond brut.",
+            icon=":material/info:",
         )
 
     st.subheader("3 · Règles budgétaires du scénario")
@@ -251,77 +315,139 @@ def afficher() -> None:
     budget_m = b1.slider("Budget total (M€)", min_value=0.0, max_value=10_000.0,
                          step=1.0, key="allocation_budget_m",
                          help="Budget hypothétique; transmis depuis le simulateur s'il y a lieu; il ne correspond pas à une loi de finances.")
+    cap_label = ("Plafond par résident sur la période (€)" if scenario is not None
+                 else "Plafond territorial par résident (€)")
     per_resident_cap = b2.slider(
-        "Plafond territorial (€/résident/an)", 0, 500, 100, 10,
-        help="Hypothèse de capacité territoriale basée sur la population. Ce montant n'est pas une aide individuelle.",
+        cap_label, 0, 500, 100, 10,
+        help="Capacité territoriale hypothétique basée sur la population, sur l’horizon retenu. "
+             "Ce montant n'est pas une aide individuelle.",
     )
     max_share = b3.slider("Part maximale du budget par commune (%)", 1, 100, 5, 1)
     minimum_grant = b4.slider(
         "Plancher par commune candidate (€)", 0, 100_000, 0, 1_000,
         help="Garantie territoriale facultative. Son cumul doit rester compatible avec le budget et chaque plafond.",
     )
+    regional_codes_available = (
+        "code_region" in candidates and candidates["code_region"].notna().all()
+        and candidates["code_region"].astype(str).str.strip().ne("").all()
+    )
+    if not regional_codes_available:
+        st.session_state.pop("allocation_region_share_pct", None)
+    regional_share_pct = st.slider(
+        "Part maximale du budget par région (%)", 1, 100, 100, 1,
+        key="allocation_region_share_pct",
+        disabled=not regional_codes_available,
+        help=("Plafond appliqué à chaque région représentée parmi les communes candidates. "
+              "Les cinq stratégies respectent le même plafond; un plafond peut laisser un reliquat. "
+              "Il s'agit d'une règle de répartition choisie, pas d'une mesure d'équité sociale."),
+    )
+    if not regional_codes_available:
+        st.caption("Les contours communaux ne fournissent pas un code régional complet : le garde-fou régional est indisponible.")
     controls = opt.AllocationControls(
         budget_eur=float(budget_m * 1_000_000),
         plafond_eur_par_resident=float(per_resident_cap),
         part_max_budget=float(max_share / 100),
         plancher_eur=float(minimum_grant),
+        part_max_budget_region=float(regional_share_pct / 100),
     )
 
     try:
         result = opt.comparer_allocations(
-            candidates, controls, candidates[opt.SCORE_PERSONNALISE]
+            candidates, controls, candidates[opt.SCORE_PERSONNALISE], burden_proxy_eur=burden_proxy
         )
     except opt.AllocationInfeasibleError as exc:
         st.error(f"**Scénario infaisable.** {exc}")
-        st.info("Augmentez le budget, réduisez le plancher, ou ajustez les plafonds par résident et par commune.")
+        st.info("Augmentez le budget, réduisez le plancher, ou ajustez les plafonds territoriaux et le plafond régional.")
         return
     except ValueError as exc:
         st.error(f"Impossible de calculer ce scénario : {exc}")
         return
 
     if not all(result[key] for key in (
-        "controle_budget_ok", "controle_plafonds_ok", "controle_planchers_ok", "controle_reconciliation_ok"
+        "controle_budget_ok", "controle_plafonds_ok", "controle_planchers_ok",
+        "controle_regions_ok", "controle_reconciliation_ok",
     )):
         st.error("Le contrôle indépendant des contraintes a échoué; aucun résultat n'est présenté.")
         return
 
     st.subheader("4 · Résultat de répartition")
-    kpis = st.columns(5)
-    kpis[0].metric("Budget hypothétique", _euro(result["budget_eur"]))
-    kpis[1].metric("Enveloppes allouées", _euro(result["alloue_eur"]))
-    kpis[2].metric("Budget non alloué", _euro(result["reste_eur"]),
-                   help="Le modèle laisse le reliquat non alloué quand les plafonds de capacité sont atteints.")
-    kpis[3].metric("Communes candidates", ui.nombre(len(candidates)))
+    kpis_main = st.columns(3)
+    kpis_main[0].metric(
+        "Budget total", _euro_compact(result["budget_eur"]),
+        help=f"Budget hypothétique exact : {_euro(result['budget_eur'])}. Il ne correspond pas à une loi de finances.",
+    )
+    kpis_main[1].metric(
+        "Enveloppes allouées", _euro_compact(result["alloue_eur"]),
+        help=f"Montant exact alloué : {_euro(result['alloue_eur'])}.",
+    )
+    kpis_main[2].metric(
+        "Reliquat", _euro_compact(result["reste_eur"]),
+        help=(f"Montant exact non alloué : {_euro(result['reste_eur'])}. Le modèle laisse le reliquat "
+              "disponible quand les plafonds de capacité sont atteints."),
+    )
     optimized_comparison = result["comparaison"].set_index("strategie").loc["optimisee"]
-    kpis[4].metric("Objectif modélisé atteint", _format_percent(optimized_comparison["part_objectif_pct"]))
+    kpis_secondary = st.columns(2)
+    kpis_secondary[0].metric("Communes candidates", ui.nombre(len(candidates)))
+    objective_label = "Bénéfice proxy atteint" if burden_proxy is not None else "Objectif réalisé"
+    objective_help = ("Part du maximum théorique de Σ priorité × enveloppe couverte par le proxy brut. "
+                      "Ce pourcentage n'est pas une baisse observée des dépenses." if burden_proxy is not None
+                      else "Part de l'utilité concave maximale théorique sous les plafonds territoriaux.")
+    kpis_secondary[1].metric(
+        objective_label, _format_percent(optimized_comparison["part_objectif_pct"]), help=objective_help
+    )
     st.success("Statut du calcul : optimal — solution déterministe, budget et plafonds contrôlés après arrondi.")
 
-    st.markdown(
-        "**Objectif mathématique.** Pour chaque commune *i*, l'enveloppe *xᵢ* maximise "
-        "*U = Σ sᵢ Cᵢ ln(1 + xᵢ/Cᵢ)*, où *sᵢ* est le score de priorité 0–1 et *Cᵢ* son plafond territorial. "
-        "La fonction concave favorise les priorités tout en réduisant la concentration marginale. "
-        "Contraintes : *Σxᵢ ≤ budget*, *plancherᵢ ≤ xᵢ ≤ min(populationᵢ × plafond/résident, budget × part maximale)*."
-    )
-    ui.note(
-        "La solution est calculée par water-filling déterministe à partir des conditions KKT de cet objectif concave, "
-        "puis arrondie au centime avec réconciliation. Le pourcentage présenté compare l'utilité modélisée à "
-        "l'utilité maximale si tous les plafonds territoriaux étaient remplis; ce n'est pas une baisse de charge réelle."
-    )
+    if burden_proxy is not None:
+        st.markdown(
+            "**Objectif mathématique du mode exposition.** Pour chaque commune *i*, "
+            "*Bᵢ = résidences principales avec voiture × kilomètres annuels × consommation/100 × hausse €/L × durée/12*. "
+            "Le calcul maximise *Σ sᵢ min(xᵢ, Bᵢ)*, où *sᵢ* est la priorité territoriale 0–1, sous "
+            "*Σxᵢ ≤ budget*, *plancherᵢ ≤ xᵢ ≤ min(plafond population, part maximale du budget, Bᵢ)*, "
+            "et *Σᵢ∈r xᵢ ≤ budget × plafond régional* lorsqu'il est activé. "
+            "Le terme pondéré mesure un proxy d'enveloppe couvrant l'exposition brute simulée; ce n'est pas une "
+            "réduction observée des dépenses des ménages."
+        )
+        ui.note(
+            "La solution linéaire déterministe affecte d'abord les enveloppes aux priorités les plus élevées; "
+            "les communes de même priorité sont départagées par un partage égal sous plafond. Les centimes sont "
+            "réconciliés. Le plafond de concentration par commune reste une règle d'équité territoriale choisie, "
+            "pas une garantie d'équité entre ménages."
+        )
+    else:
+        st.markdown(
+            "**Objectif mathématique de référence.** Pour chaque commune *i*, l'enveloppe *xᵢ* maximise "
+            "*U = Σ sᵢ Cᵢ ln(1 + xᵢ/Cᵢ)*, où *sᵢ* est le score de priorité 0–1 et *Cᵢ* son plafond territorial. "
+            "La fonction concave favorise les priorités tout en réduisant la concentration marginale. "
+            "Contraintes : *Σxᵢ ≤ budget*, *plancherᵢ ≤ xᵢ ≤ min(populationᵢ × plafond/résident, budget × part maximale)*, "
+            "et *Σᵢ∈r xᵢ ≤ budget × plafond régional* lorsqu'il est activé."
+        )
+        ui.note(
+            "La solution est calculée par water-filling déterministe à partir des conditions KKT de cet objectif concave, "
+            "puis arrondie au centime avec réconciliation. Le pourcentage présenté compare l'utilité modélisée à "
+            "l'utilité maximale si tous les plafonds territoriaux étaient remplis; ce n'est pas une baisse de charge réelle."
+        )
 
     comparison = result["comparaison"].copy()
-    comparison["strategie_fr"] = comparison["strategie"].map(STRATEGIES)
+    strategy_labels = dict(STRATEGIES)
+    if burden_proxy is not None:
+        strategy_labels["optimisee"] = "Priorité optimale au proxy"
+    comparison["strategie_fr"] = comparison["strategie"].map(strategy_labels)
     comparison = comparison.set_index("strategie").loc[list(STRATEGIES)].reset_index()
     chart = px.bar(
         comparison, x="part_objectif_pct", y="strategie_fr", orientation="h",
         text="part_objectif_pct",
         color="strategie_fr", color_discrete_sequence=COULEURS_STRATEGIES,
-        labels={"part_objectif_pct": "Part de l'objectif pondéré maximal (%)", "strategie_fr": "Stratégie"},
+        labels={"part_objectif_pct": ("Part du bénéfice pondéré maximal (%)" if burden_proxy is not None
+                                       else "Part de l'objectif pondéré maximal (%)"),
+                "strategie_fr": "Stratégie"},
         hover_data={"part_objectif_pct": ":.1f", "allocation_eur": ":,.0f",
                     "reste_budget_eur": ":,.0f", "communes_financees": True},
     )
     chart.update_traces(texttemplate="%{text:.1f} %", textposition="outside", cliponaxis=False)
     chart.update_layout(showlegend=False, xaxis=dict(range=[0, 108]), yaxis=dict(autorange="reversed"))
-    chart.update_xaxes(title="Objectif de répartition atteint (% du maximum théorique)")
+    chart.update_xaxes(title=("Bénéfice pondéré du proxy atteint (% du maximum théorique)"
+                              if burden_proxy is not None
+                              else "Objectif de répartition atteint (% du maximum théorique)"))
 
     detail = result["detail"].merge(
         candidates[["code_insee", opt.SCORE_PERSONNALISE]],
@@ -333,11 +459,13 @@ def afficher() -> None:
         detail = detail.drop(columns=[f"{opt.SCORE_PERSONNALISE}_candidate"])
 
     fairness = result["comparaison"].set_index("strategie").loc["optimisee"]
-    f1, f2, f3, f4 = st.columns(4)
+    f1, f2, f3, f4, f5 = st.columns(5)
     f1.metric("Communes avec une enveloppe", f"{int(fairness['communes_financees'])} / {len(candidates)}")
     f2.metric("Part maximale constatée", _format_percent(fairness["part_max_budget_observee"] * 100))
     f3.metric("Gini des enveloppes communales", f"{result['gini_enveloppes_communales']:.3f}".replace(".", ","))
     f4.metric("Capacité territoriale totale", _euro(result["capacite_totale_eur"]))
+    f5.metric("Part maximale d'une région",
+              _format_percent(float(fairness["part_region_max_budget_observee"]) * 100))
     ui.note(
         "Le Gini décrit la concentration des enveloppes entre communes candidates, sans pondération par bénéficiaires. "
         "Le plafond et le plancher sont les règles d'équité paramétrées; aucun indicateur ne valide une équité individuelle."
@@ -354,7 +482,8 @@ def afficher() -> None:
             "strategie_fr": "Stratégie",
             "allocation_eur": "Alloué (€)",
             "reste_budget_eur": "Reliquat (€)",
-            "part_objectif_pct": "Objectif pondéré (%)",
+            "part_objectif_pct": ("Bénéfice proxy (%)" if burden_proxy is not None
+                                   else "Objectif pondéré (%)"),
             "communes_financees": "Communes financées",
             "gini_enveloppes_communales": "Gini communal",
         })
@@ -363,12 +492,13 @@ def afficher() -> None:
                      column_config={
                          "Alloué (€)": st.column_config.NumberColumn(format="%.0f"),
                          "Reliquat (€)": st.column_config.NumberColumn(format="%.0f"),
-                         "Objectif pondéré (%)": st.column_config.NumberColumn(format="%.1f"),
+                         ("Bénéfice proxy (%)" if burden_proxy is not None else "Objectif pondéré (%)"):
+                             st.column_config.NumberColumn(format="%.1f"),
                          "Gini communal": st.column_config.NumberColumn(format="%.3f"),
                      })
     with right:
         st.markdown("#### Carte des enveloppes proposées")
-        geojson = charger_geojson_communes()
+        geojson = geojson_communes
         if geojson is None:
             ui.etat_attente("communes_geojson")
         else:
@@ -389,6 +519,46 @@ def afficher() -> None:
                     f"{missing_shapes} commune(s) sans géométrie ne sont pas dessinées. "
                     "Fond local avec limites départementales, sans tuiles cartographiques externes."
                 )
+
+    regional_detail = result["regional_detail"]
+    if not regional_detail.empty:
+        st.subheader("Contrôle des enveloppes par région")
+        region_geojson = charger_geojson_regions()
+        region_names = {
+            str(feature.get("properties", {}).get("code", "")).zfill(2):
+            str(feature.get("properties", {}).get("nom", ""))
+            for feature in (region_geojson or {}).get("features", [])
+        }
+        regional_display = regional_detail.copy()
+        regional_display["nom_region"] = regional_display["code_region"].map(
+            lambda code: region_names.get(str(code).zfill(2), f"Région {code}")
+        )
+        regional_display = regional_display[[
+            "code_region", "nom_region", "communes_candidates", "population_reference",
+            "enveloppe_optimisee_eur", "part_budget_pct", "plafond_region_eur", "respect_plafond",
+        ]].rename(columns={
+            "code_region": "Code région",
+            "nom_region": "Région",
+            "communes_candidates": "Communes candidates",
+            "population_reference": "Population de référence",
+            "enveloppe_optimisee_eur": "Enveloppe optimisée (€)",
+            "part_budget_pct": "Part du budget (%)",
+            "plafond_region_eur": "Plafond régional (€)",
+            "respect_plafond": "Plafond respecté",
+        })
+        st.dataframe(regional_display, hide_index=True, width="stretch",
+                     alt="Enveloppes territoriales agrégées par code régional et contrôle du plafond commun.",
+                     column_config={
+            "Population de référence": st.column_config.NumberColumn(format="%.0f"),
+            "Enveloppe optimisée (€)": st.column_config.NumberColumn(format="%.0f"),
+            "Part du budget (%)": st.column_config.NumberColumn(format="%.1f"),
+            "Plafond régional (€)": st.column_config.NumberColumn(format="%.0f"),
+        })
+        ui.note(
+            "Les montants régionaux additionnent les enveloppes communales candidates; la population sert de dénominateur descriptif. "
+            "Les contours 2026 définissent les codes. Un plafond uniforme peut limiter une allocation prioritaire; "
+            "il ne démontre pas une équité entre personnes."
+        )
 
     st.markdown("#### Répartition par quartile du score prioritaire")
     quartiles = _allocation_quartiles(detail, result["budget_eur"])
@@ -414,7 +584,7 @@ def afficher() -> None:
     with st.expander("Sensibilité aux pondérations (±20 %)", expanded=False):
         sensitivity_records: list[dict[str, object]] = []
         try:
-            sensitivity = _sensibilite(candidates, controls, weights_share, result)
+            sensitivity = _sensibilite(candidates, controls, weights_share, result, burden_proxy)
         except (ValueError, opt.AllocationInfeasibleError) as exc:
             st.error(f"Analyse de sensibilité indisponible : {exc}")
         else:
@@ -452,12 +622,21 @@ def afficher() -> None:
         "communes_au_dessus_seuil": int(len(passing)),
         "communes_financees": int(fairness["communes_financees"]),
         "part_max_observee": float(fairness["part_max_budget_observee"]),
+        "part_region_max_observee": float(fairness["part_region_max_budget_observee"]),
+        "plafond_budget_region": float(result["part_max_budget_region"]),
         "gini": float(result["gini_enveloppes_communales"]),
         "capacite_totale_eur": float(result["capacite_totale_eur"]),
         "sensitivity": sensitivity_records,
         "strategies": strategy_records,
         "poids_normalises": {key: float(value) for key, value in weights_share.items()},
-        "objectif": "Maximiser la somme s_i C_i ln(1 + x_i/C_i) sous budget, planchers et plafonds territoriaux.",
+        "objectif": ("Maximiser Σ s_i min(x_i, B_i), B_i étant l'exposition brute motorisée simulée; "
+                     "enveloppe pondérée proxy, pas une baisse de charge observée."
+                     if burden_proxy is not None else
+                     "Maximiser la somme s_i C_i ln(1 + x_i/C_i) sous budget, planchers et plafonds territoriaux."),
+        "objectif_type": str(result["objectif_type"]),
+        "exposition_brute_modelee_eur_total": (
+            float(burden_proxy.sum()) if burden_proxy is not None else None
+        ),
         "regles": {
             "population_minimale": int(min_population),
             "score_minimum_0_100": int(threshold),
@@ -466,7 +645,14 @@ def afficher() -> None:
             "departements": [str(code) for code in selected_departments],
             "plafond_eur_par_resident": float(per_resident_cap),
             "part_max_budget_par_commune": float(max_share / 100),
+            "part_max_budget_par_region": float(regional_share_pct / 100),
             "plancher_eur_par_commune": float(minimum_grant),
+            "plafond_exposition_active": burden_proxy is not None,
+            "kilometres_annuels_scenario": float(scenario.annual_distance_km) if burden_proxy is not None else None,
+            "consommation_l_100km_scenario": float(scenario.consumption_l_100km) if burden_proxy is not None else None,
+            "hausse_eur_litre_scenario": float(sim.simuler_scenario(scenario)["increase_eur_litre"])
+            if burden_proxy is not None else None,
+            "duree_mois_scenario": int(scenario.duration_months) if burden_proxy is not None else None,
         },
         "controle_budget_ok": bool(result["controle_budget_ok"]),
         "controle_plafonds_ok": bool(result["controle_plafonds_ok"]),
@@ -507,6 +693,7 @@ def afficher() -> None:
     csv_export["budget_scenario_eur"] = result["budget_eur"]
     csv_export["plafond_eur_par_resident"] = controls.plafond_eur_par_resident
     csv_export["part_max_budget_par_commune"] = controls.part_max_budget
+    csv_export["part_max_budget_par_region"] = controls.part_max_budget_region
     csv_export["plancher_eur_par_commune"] = controls.plancher_eur
     for indicator, weight in weights_share.items():
         csv_export[f"poids_{indicator}"] = weight
@@ -514,13 +701,47 @@ def afficher() -> None:
     csv_export["millésime_mobilite"] = mobility_years
     ui.telecharger_csv(csv_export, "allocation_territoriale_scenario.csv", "Télécharger les allocations (CSV)", cle="dl_allocation")
 
+    if burden_proxy is not None:
+        allocation_formulation = {
+            "objectif": "max sum_i score_i * min(allocation_i, exposure_proxy_i)",
+            "contraintes": [
+                "sum allocations <= budget",
+                "allocation_i >= floor_i",
+                "allocation_i <= min(population_capacity_i, commune_budget_share_cap_i, exposure_proxy_i)",
+                "sum(allocation_i for i in region r) <= budget * regional_budget_share_cap",
+            ],
+            "interpretation": (
+                "Weighted envelope coverage of gross scenario exposure proxy; not observed household spending, "
+                "avoided cost, or beneficiary eligibility."
+            ),
+        }
+    else:
+        allocation_formulation = {
+            "objectif": "max sum_i score_i * capacity_i * ln(1 + allocation_i / capacity_i)",
+            "contraintes": [
+                "sum allocations <= budget",
+                "allocation_i >= floor_i",
+                "allocation_i <= min(population_capacity_i, commune_budget_share_cap_i)",
+                "sum(allocation_i for i in region r) <= budget * regional_budget_share_cap",
+            ],
+            "interpretation": (
+                "Concave utility of a hypothetical territorial-envelope scenario; not observed household relief "
+                "or recipient eligibility."
+            ),
+        }
+
     payload = {
         "modele": result["modele"],
-        "unite": "enveloppe territoriale communale annuelle hypothétique",
+        "objectif_type": result["objectif_type"],
+        "unite": ("enveloppe territoriale communale sur la période du scénario" if scenario is not None
+                  else "enveloppe territoriale communale hypothétique, horizon non spécifié"),
         "hypotheses": {
             "budget_eur": result["budget_eur"],
-            "plafond_eur_par_resident_an": controls.plafond_eur_par_resident,
+            "plafond_eur_par_resident": controls.plafond_eur_par_resident,
+            "horizon_mois": scenario.duration_months if scenario is not None else None,
+            "scenario": scenario.to_dict() if scenario is not None else None,
             "part_maximale_budget_par_commune": controls.part_max_budget,
+            "part_maximale_budget_par_region": controls.part_max_budget_region,
             "plancher_eur_par_commune": controls.plancher_eur,
             "population_minimale": int(min_population),
             "score_minimum_0_100": int(threshold),
@@ -536,16 +757,9 @@ def afficher() -> None:
             "missingness": "Complete cases for the three active indicators; no imputation.",
             "codes_communes_candidates": candidates["code_insee"].astype(str).tolist(),
         },
-        "formulation": {
-            "objectif": "max sum_i score_i * capacite_i * ln(1 + allocation_i / capacite_i)",
-            "contraintes": [
-                "sum allocations <= budget",
-                "plancher <= allocation_i",
-                "allocation_i <= min(population_i * plafond_par_resident, budget * part_maximale)",
-            ],
-            "interpretation": "Utility of a territorial envelope scenario; not estimated fuel burden reduction or recipient eligibility.",
-        },
+        "formulation": allocation_formulation,
         "comparaison_strategies": json.loads(result["comparaison"].to_json(orient="records")),
+        "resultats_regions": json.loads(result["regional_detail"].to_json(orient="records")),
         "resultats_communes": json.loads(detail.to_json(orient="records")),
     }
     st.download_button(
@@ -555,4 +769,5 @@ def afficher() -> None:
         mime="application/json",
         icon=":material/data_object:",
         key="dl_allocation_json",
+        on_click="ignore",
     )

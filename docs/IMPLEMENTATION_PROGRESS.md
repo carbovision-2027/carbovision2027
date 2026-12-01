@@ -1,11 +1,55 @@
 # CARBOVISION 2027 — Implementation progress
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 Branch: `codex/p0-budget-allocation`
 
 ## Current status
 
-The requested local-first decision-support prototype is implemented and its mandatory dashboard-to-report scenario has been exercised in a live browser. The work remains on the existing feature branch. GitHub read-only review found no open repository issues or pull requests. No remote workflow, dataset refresh, deployment, or push was run.
+The local-first Streamlit product remains the baseline. The broader production-readiness mission is still in progress. Follow-ups add an exposure-proxy allocation objective, an optional regional budget-share constraint, and a staged, validated, rollback-safe dataset import path. Work remains on the existing feature branch. No official-source refresh, hosted workflow, deployment, or push was run.
+
+## Follow-up implementation slice - burden-aware allocation
+
+- Skills applied: `carbovision-economic-simulation`, `carbovision-budget-optimization`, `carbovision-vulnerability-modeling`, `carbovision-quality-assurance`, and the installed Streamlit/browser guidance.
+- Added `simulation.calculer_exposition_brute_motorisee`: the checked-in INSEE RP 2023 count of principal residences with at least one car is multiplied by the selected scenario's representative distance, consumption, price shock, and period. This is a gross aggregate exposure proxy. Income and motorization remain separate communal margins; no low-income motorized household count is inferred.
+- Kept the original concave water-filling allocation as the reference mode. Added an optional exposure-capped mode with objective `max sum(priority_i * min(allocation_i, exposure_i))`, under the budget, population-based territorial cap, maximum budget share, exposure cap, and per-commune floors. Equal priorities receive an even capped tie-break; remaining funds may stay unallocated. The solver is an exact deterministic greedy solution for this separable linear objective, so no additional solver dependency was required.
+- The exposure view excludes communes with missing motorization counts rather than imputing them. INSEE RP 2023 currently supplies non-missing motorized-residence counts for all 34,858 communes in the joined motorization file; six motorization rates are missing where the denominator is zero.
+- Updated the local Copilot and PDF report to name the selected objective and its limitations. The report can include aggregate modeled exposure when this mode is active.
+- Visual review found and fixed clipped budget KPIs by switching to compact euro displays, exact amounts in metric help, shorter labels, and wider metric groups. Allocation labels now refer to the scenario period rather than incorrectly implying an annual envelope.
+
+## Follow-up implementation slice - regional allocation constraint
+
+- Applied `carbovision-budget-optimization`, `carbovision-quality-assurance`, Streamlit, Playwright, and PDF guidance.
+- Added an optional maximum regional share of the total budget. All five allocation strategies use the same selected cap, and the calculation validates regional feasibility after rounding. The default 100% setting leaves existing results unconstrained.
+- Added regional aggregation, cap diagnostics, exports, and matching controls in the allocation view and Decision Lab. Missing region codes prevent activation. The cap is an explicit territorial distribution rule; it does not establish fairness between households or residents.
+- The live browser flow transmitted a severe 30% Gazole shock with a hypothetical 100 M EUR budget, selected a 25% regional cap, and verified the exported scenario, 100 candidate communes, 11 represented regions, per-region limits, and budget reconciliation. It allocated 95.4 M EUR and left 4.6 M EUR unallocated under the selected exposure and regional constraints.
+- The deterministic Copilot reported the selected cap and observed regional share. Its downloaded two-page PDF contained both regional diagnostics and was visually reviewed after rendering both pages. The desktop scenario flow and a separate mobile check of regional-cap controls/results were reviewed; the mobile document had no horizontal overflow. Evidence: `output/playwright/budget-region-cap-desktop.png`, `output/playwright/budget-region-cap-mobile.png`, and `output/playwright/regional-report-page-1.png` / `regional-report-page-2.png`.
+- Directly opening the nested allocation route produced two expected route-prefixed Streamlit 404 probes (`/_stcore/host-config` and `/_stcore/health`); no other requests failed and no external request was observed in the scenario flow.
+- Export buttons now use Streamlit's `on_click="ignore"` behavior to avoid unnecessary reruns when downloading the prepared allocation, CSV, and decision report.
+
+## Follow-up implementation slice - safe data refresh
+
+- Skill applied: `carbovision-data-engineering`, with `carbovision-quality-assurance` for contract and failure-path tests.
+- `scripts/import_datasets.py` now stages the selected official-source imports, validates output schemas, coverage, identifiers, numeric bounds, motorization consistency, historical keys/dates, and GeoJSON geometry, and records source URLs, reference periods, geography, units, transformations, row/feature counts, SHA-256 values, and join diagnostics in `import_manifest.json`.
+- The default command validates and adopts as a rollback-safe batch; `--dry-run` never adopts files. An optional review artifact must be a new directory outside the dataset target. The manifest is adopted last, and prior files are restored if adoption fails.
+- `.github/workflows/import-official-datasets.yml` now runs manually or weekly, only stages and validates, and publishes a seven-day review artifact. Its third-party actions are pinned to verified full commit SHAs. It has read-only repository contents permission and does not commit or push.
+- The importer currently refreshes analytical inputs and the sampled historical panel; it does not refresh the checked-in live `prix.csv` / `stations.csv` snapshot. Its freshness remains a known limitation. No network import, real dataset refresh, or hosted workflow was run in this session.
+
+### Follow-up verification
+
+- `python -X utf8 -m pytest -q`: **102 passed** after the regional constraint and export changes, including importer dry-run, successful adoption, rollback, GeoJSON validation, join diagnostics, regional feasibility, and scenario -> exposure allocation -> Copilot -> PDF integration.
+- The importer-focused tests: **8 passed**. Workflow YAML parsed with the locally installed PyYAML 6.0.3; its `on` key is interpreted as a boolean by YAML 1.1 parsing, so this parser result confirms syntax only, not GitHub Actions semantics.
+- `python -m pip check`: no broken requirements; `python -X utf8 -m compileall -q src tests scripts` and `git diff --check` passed.
+- Local Playwright flow from the dashboard through the simulator into the exposure-aware allocation completed with a 100 M EUR scenario and 100 commune candidates. It rendered the gross proxy, objective, strategy comparison, fairness diagnostics, and period-specific cap. The displayed scenario allocated 100 M EUR, left 0 M EUR, funded 60/100 communes, and had commune-envelope Gini 0.683; these are model outputs, not household outcomes.
+- Desktop 1440 px and mobile 390 px document widths matched their viewport widths. No browser console errors, page errors, failed HTTP requests, or external requests were observed in this run. Screenshots were visually reviewed: `output/playwright/budget-exposure-desktop.png` and `output/playwright/budget-exposure-mobile.png`.
+- The two verification Streamlit processes on ports 8770 and 8771 were stopped after capture. The pre-existing server on port 8767 was left alone. Screenshots are retained; temporary debug captures and logs were removed.
+- No current fuel data were fetched or written. No hosted workflow, deployment, or push was run.
+
+### Remaining work in the broader mission
+
+- Expand burden and scenario-assumption sensitivity analysis with clear scope, units, and ecological limitations.
+- Review a reliable source and contract for refreshing the live `prix.csv` / `stations.csv` snapshot without weakening the existing checked-in data workflow.
+- Continue accessibility, privacy/telemetry, security, and performance assessment. Keep the deterministic Copilot usable without credentials; add any optional model provider only with explicit configuration, mocked tests, and source-grounded tool access.
+- Preserve the stale local fuel snapshot warning; it was not refreshed here.
 
 ## Delivered
 
@@ -17,11 +61,11 @@ The requested local-first decision-support prototype is implemented and its mand
 - Added a local deterministic Copilot with schema-validated allowlisted tools and safe unsupported-question behavior. It does not call an LLM or read API credentials.
 - Added a local ReportLab decision report with scenario assumptions, commune profile, allocation, fairness, sensitivity, source links, and limitations. The report fits two A4 pages in the verified crisis flow.
 - Set `browser.gatherUsageStats = false` in `.streamlit/config.toml`. A later live-browser trace still observed a Streamlit `viewReport` POST to a Fivetran endpoint. The inspected request contained browser, app, session, machine, and route metadata, with no project/scenario values or credentials. The setting does not establish network-free browser operation; strict offline use needs a separate telemetry-control review.
-- Preserved the checked-in fuel-price snapshot. As of 2026-11-30 its latest row is 2026-11-02, so the interface reports a 28-day-old snapshot.
+- Preserved the checked-in fuel-price snapshot. As of 2026-12-01 its latest row is 2026-11-02, so the interface reports a 29-day-old snapshot.
 
 ## Verification results
 
-- `python -X utf8 -m pytest -q`: **86 passed**.
+- Baseline before the follow-up slice: **86 passed**. Latest suite after regional allocation and safe-importer follow-ups: **102 passed**.
 - `python -m pip check`: no broken requirements.
 - `python -m streamlit config show`: confirms `gatherUsageStats = false` from the project config.
 - `git diff --check`: passed; Git emitted only working-copy LF-to-CRLF notices for existing Windows line-ending settings.
@@ -57,4 +101,4 @@ The lazy route wrapper improved the expanded dashboard render from 3.574 s to 3.
 
 ## Next step
 
-Review the final staged diff and make the authorized local commit on `codex/p0-budget-allocation`. Do not stage `.agents/`, root `AGENTS.md`, or `docs/agent-skills-inventory.md`; keep them available for local Codex discovery and audit. Do not push or run remote workflows unless separately requested.
+Continue with a read-only audit of an authoritative source and file contract for refreshing the checked-in `prix.csv` / `stations.csv` snapshot. Only add a stage-and-validate path if the official contract is suitable; do not refresh the checked-in snapshot or run a write-enabled workflow. Then address the recorded Streamlit accessibility notices and telemetry behavior. Keep the existing branch and working-tree changes; do not commit, push, or run remote workflows unless the user asks.

@@ -2,16 +2,21 @@
 
 ## Commandes
 
+Le workflow `.github/workflows/import-official-datasets.yml` est manuel ou hebdomadaire et n'adopte aucun fichier dans Git. Il valide un staging puis le publie comme artefact de revue conservé 7 jours. Le jeton reçoit `contents: read` et `artifact-metadata: write`; le checkout désactive la persistance des identifiants. Les actions sont épinglées à `actions/checkout` v7.0.1 (`3d3c42e5…`), `actions/setup-python` v7.1.0 (`6d4fd22b…`) et `actions/upload-artifact` v7.0.2 (`cf430e03…`). Le workflow n'a pas été déclenché pendant cette phase.
+
 \`\`\`bash
 pip install -r requirements.txt
 pip install requests
+# téléchargement et validation en staging; aucun fichier existant n'est remplacé
+python scripts/import_datasets.py --dry-run --sources communes regions revenus mobilite motorisation historique --staging-output output/refresh-review
+# après examen du staging, exécution explicite avec adoption transactionnelle
 python scripts/import_datasets.py --sources communes regions revenus mobilite motorisation historique
 streamlit run essence.py
 \`\`\`
 
-Le script exige Internet. Il n'invente **aucune** donnée. Une source indisponible ou un schéma inattendu provoque une erreur explicite. `src/data_loader.py` lit les sources communales et les joint par code INSEE.
+Le script exige Internet et n'invente **aucune** donnée. Une source indisponible, un schéma inattendu, une clé dupliquée ou une couverture insuffisante fait échouer le lot avant adoption. `--dry-run` valide les données dans un répertoire temporaire; `--staging-output` peut copier ce lot validé vers un nouveau dossier de revue hors de `dataset/`. L'exécution sans `--dry-run` adopte les fichiers un par un avec sauvegarde des versions précédentes et restauration en cas d'échec. `dataset/import_manifest.json` enregistre l'horodatage UTC, les URL sources, le millésime, la géographie, les unités, les transformations, les lignes/features et le SHA-256 des fichiers produits. `src/data_loader.py` lit les sources communales et les joint par code INSEE.
 
-À l’exécution, `src/data_loader.py` recalcule l’âge de chaque prix depuis `date_maj` dans `Europe/Paris`; les valeurs d’âge du CSV sont traitées comme périssables. L’instantané versionné va jusqu’au 02/11/2026 et n’a aucun relevé âgé de 7 jours ou moins au 30/11/2026. Un import de prix explicite est requis pour actualiser les fenêtres de fraîcheur.
+À l’exécution, `src/data_loader.py` recalcule l’âge de chaque prix depuis `date_maj` dans `Europe/Paris`; les valeurs d’âge du CSV sont traitées comme périssables. L’instantané versionné va jusqu’au 02/11/2026 et n’a aucun relevé âgé de 7 jours ou moins au 01/12/2026. Un import de prix explicite est requis pour actualiser les fenêtres de fraîcheur.
 
 | Fichier produit | Origine | Année et remarque |
 |---|---|---|

@@ -132,6 +132,33 @@ def simuler_scenario(scenario: FuelShockScenario) -> dict:
     }
 
 
+def calculer_exposition_brute_motorisee(
+    communes: pd.DataFrame,
+    scenario: FuelShockScenario,
+    count_column: str = "residences_principales_avec_voiture",
+) -> pd.Series:
+    """Estimate gross territorial exposure under one representative-use scenario.
+
+    The INSEE count is an aggregate estimate of principal residences with at least
+    one car. Applying one user-selected distance and consumption profile to every
+    such residence is an explicit scenario proxy, not observed spending, a count
+    of eligible households, or an estimate for low-income motorists. Missing INSEE
+    counts remain missing.
+    """
+    scenario.validate()
+    if count_column not in communes:
+        raise ValueError(f"Colonne d'exposition absente : {count_column}")
+    counts = pd.to_numeric(communes[count_column], errors="coerce")
+    if (counts.dropna() < 0).any():
+        raise ValueError("Les effectifs de résidences motorisées ne peuvent pas être négatifs.")
+
+    shock = simuler_scenario(scenario)
+    per_residence = shock["gross_period_eur"]
+    exposure = (counts * per_residence).astype(float)
+    exposure.name = "exposition_brute_modelee_eur"
+    return exposure
+
+
 def comparer_scenarios(scenarios: list[FuelShockScenario]) -> pd.DataFrame:
     """Return reproducible headline results for saved scenario configurations."""
     rows = []

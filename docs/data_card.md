@@ -22,10 +22,18 @@
 5. Historique : reconstruire les prix en vigueur à dates hebdomadaires depuis les changements annoncés, sur un échantillon déterministe de cinq stations par préfixe départemental de code postal.
 6. Les autres indicateurs de vulnérabilité sont des transformations exploratoires, non des mesures directes des ménages modestes automobilistes.
 
+## Proxy d’exposition brute pour l’allocation territoriale
+- En mode exposition, le calcul combine `residences_principales_avec_voiture` (INSEE RP Logement 2023) avec le scénario choisi : `Bᵢ = résidences motoriséesᵢ × kilomètres annuels × consommation (L/100 km) / 100 × hausse (€/L) × durée / 12`.
+- Le scénario d’usage est appliqué uniformément aux résidences principales estimées avec au moins une voiture. Les kilomètres, la consommation et la hausse ne sont pas observés au niveau communal.
+- Le plafond d’allocation de chaque commune est le minimum entre la capacité fondée sur la population, la part maximale du budget et ce proxy d’exposition brute.
+- Un plafond régional facultatif limite la somme des enveloppes de chaque région à une part choisie du budget total; il s’applique à l’identique aux cinq stratégies. C’est une contrainte territoriale de distribution, pas une mesure d’équité entre personnes.
+- L’objectif optionnel maximise `Σ prioritéᵢ × min(enveloppeᵢ, Bᵢ)` sous le budget et les planchers. Il mesure une enveloppe territoriale pondérée compatible avec le proxy; il ne mesure ni dépenses observées, ni bénéficiaires éligibles, ni dépenses effectivement évitées.
+- Les valeurs INSEE manquantes ne sont pas imputées et les communes concernées sont exclues de ce mode. Revenu/pauvreté et motorisation restent des marges communales séparées : aucune distribution conjointe de ménages modestes motorisés n’est inférée.
+
 ## Fraîcheur de l’instantané des prix
 - L’instantané versionné dans `dataset/prix.csv` contient des relevés jusqu’au **02/11/2026**.
-- Au **30/11/2026**, le relevé le plus récent a 28 jours; l’âge est recalculé au chargement dans le fuseau Europe/Paris car les colonnes d’âge exportées avec le CSV sont périssables.
-- Aucune observation de cet instantané n’entre dans une fenêtre de fraîcheur de 7 jours au 30/11/2026. La vue d’ensemble ouvre l’archive complète et affiche son âge; les autres vues signalent l’absence de prix dans la fenêtre choisie.
+- Au **01/12/2026**, le relevé le plus récent a 29 jours; l’âge est recalculé au chargement dans le fuseau Europe/Paris car les colonnes d’âge exportées avec le CSV sont périssables.
+- Aucune observation de cet instantané n’entre dans une fenêtre de fraîcheur de 7 jours au 01/12/2026. La vue d’ensemble ouvre l’archive complète et affiche son âge; les autres vues signalent l’absence de prix dans la fenêtre choisie.
 - L’instantané n’a pas été rafraîchi pendant cette phase; l’application n’émet pas de valeur substitutive.
 
 ## Couverture mesurée lors du premier import, 13/11/2026

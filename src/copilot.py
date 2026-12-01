@@ -196,6 +196,45 @@ def _allocation_summary(context: Mapping[str, object]) -> dict[str, object]:
     sensitivity = raw["sensitivity"]
     if not isinstance(strategies, list) or not isinstance(sensitivity, list):
         raise ToolInputError("Les diagnostics d'allocation ont un format invalide.")
+    exposure_mode = raw.get("objectif_type") == "benefice_pondere_exposition_proxy"
+    regional_cap_raw = raw.get("plafond_budget_region")
+    regional_observed_raw = raw.get("part_region_max_observee")
+    regional_cap = (_number(regional_cap_raw, "plafond budgetaire regional")
+                    if regional_cap_raw is not None else None)
+    regional_observed = (_number(regional_observed_raw, "part regionale maximale observee")
+                         if regional_observed_raw is not None else None)
+    if regional_cap is not None and not 0 <= regional_cap <= 1:
+        raise ToolInputError("Le plafond budgetaire regional doit etre compris entre 0 et 1.")
+    if regional_observed is not None and not 0 <= regional_observed <= 1:
+        raise ToolInputError("La part regionale observee doit etre comprise entre 0 et 1.")
+    regional_limit = (
+        f" Le plafond regional choisi est de {regional_cap * 100:.1f} % du budget par region; "
+        f"la part regionale maximale observee est de {regional_observed * 100:.1f} %."
+        if regional_cap is not None and regional_observed is not None
+        else " Le plafond regional n'est pas renseigne dans cette session."
+    )
+    if exposure_mode:
+        formulation = (
+            "Maximiser la somme de priorité_i × min(enveloppe_i, exposition_i), "
+            "sous budget, planchers et plafonds territoriaux, avec le plafond regional parametre le cas echeant."
+        )
+        limits = (
+            "Le proxy applique le même profil de distance, consommation et hausse de prix à chaque résidence "
+            "principale motorisée; il ne représente ni l'exposition observée, ni un nombre de ménages éligibles, "
+            "ni des dépenses évitées. Les indicateurs de revenu et de motorisation restent des marges communales séparées. "
+            "Le Gini porte sur les communes candidates."
+        )
+        exposure_total = raw.get("exposition_brute_modelee_eur_total")
+        exposure_total = (_number(exposure_total, "exposition brute")
+                          if exposure_total is not None else None)
+        if exposure_total is not None and exposure_total < 0:
+            raise ToolInputError("L’exposition brute proxy ne peut pas être négative.")
+    else:
+        formulation = ("Maximiser la somme de priorité_i × capacité_i × ln(1 + enveloppe_i/capacité_i), "
+                       "avec le budget, les planchers/plafonds territoriaux et le plafond regional parametre le cas echeant.")
+        limits = ("Enveloppes territoriales hypothétiques; ni décompte de bénéficiaires, ni estimation de coûts évités. "
+                  "Le Gini porte sur les communes candidates.")
+        exposure_total = None
     return {
         "available": True,
         "budget_eur": budget,
@@ -206,10 +245,15 @@ def _allocation_summary(context: Mapping[str, object]) -> dict[str, object]:
         "gini": _number(raw["gini"], "Gini communal"),
         "communes_financees": int(raw["communes_financees"]),
         "part_max_observee": _number(raw["part_max_observee"], "part communale maximale"),
+        "plafond_budget_region": regional_cap,
+        "part_region_max_observee": regional_observed,
+        "regional_limit": regional_limit,
         "capacite_totale_eur": _number(raw["capacite_totale_eur"], "capacité totale"),
         "sensitivity": sensitivity,
-        "formulation": "Maximiser Σᵢ sᵢ Cᵢ ln(1 + xᵢ/Cᵢ), avec Σxᵢ ≤ B et planchers/plafonds territoriaux.",
-        "limits": "Enveloppes territoriales hypothétiques; ni décompte de bénéficiaires, ni estimation de coûts évités. Le Gini porte sur les communes candidates.",
+        "objectif_type": "benefice_pondere_exposition_proxy" if exposure_mode else "utilite_concave_priorite",
+        "formulation": formulation,
+        "exposition_brute_modelee_eur_total": exposure_total,
+        "limits": limits,
         "calculation_source": "src/optimization.py; résultat recalculé et contrôlé dans src/views/optimisation_aides.py.",
     }
 
@@ -326,11 +370,12 @@ def _formater_reponse(tool: str, result: dict[str, object]) -> str:
         strategy_note = (f" Meilleur résultat selon l'objectif choisi : {best.get('strategie_fr', best.get('strategie', ''))} "
                          f"({float(best.get('part_objectif_pct', 0)):.1f} % du maximum théorique)."
                          if best else " Aucune comparaison de stratégie n'est disponible.")
-        return (f"Budget {_format_euro(result['budget_eur'])} : {_format_euro(result['alloue_eur'])} alloués, "
+        return (f"{result['formulation']} Budget {_format_euro(result['budget_eur'])} : "
+                f"{_format_euro(result['alloue_eur'])} alloués, "
                 f"{_format_euro(result['reste_eur'])} non alloués parmi {result['communes_candidates']} communes candidates. "
                 f"{result['communes_financees']} communes ont une enveloppe; part maximale observée "
                 f"{100 * result['part_max_observee']:.1f} % du budget. Gini communal {result['gini']:.3f}; "
-                f"sensibilité de pondération disponible : "
+                f"{result['regional_limit']} Sensibilité de pondération disponible : "
                 f"{len(result['sensitivity'])} variante(s).{strategy_note} {result['limits']}")
     if tool == "source_catalog":
         labels = "; ".join(str(source["label"]) for source in result["sources"])

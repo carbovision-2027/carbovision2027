@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 
 from src import simulation as sim
@@ -118,3 +119,25 @@ def test_scenario_serialization_and_comparison_are_reproducible():
     assert comparison["scenario_name"].tolist() == ["Crise sévère", "Intervention ciblée"]
     assert comparison["net_period_eur"].tolist() == pytest.approx([332, 132])
     assert comparison["public_budget_eur"].tolist() == [100_000_000, 100_000_000]
+
+
+def test_exposition_motorisee_est_un_proxy_brut_et_preserve_missing_counts():
+    communes = pd.DataFrame({
+        "residences_principales_avec_voiture": [3, float("nan"), 0],
+    })
+    exposure = sim.calculer_exposition_brute_motorisee(communes, _scenario())
+
+    # 12 000 km × 6 L/100 km × 0,60 €/L = 432 € per motorized residence.
+    assert exposure.iloc[0] == pytest.approx(1_296)
+    assert pd.isna(exposure.iloc[1])
+    assert exposure.iloc[2] == 0
+    assert exposure.name == "exposition_brute_modelee_eur"
+
+
+def test_exposition_motorisee_rejects_negative_counts_and_missing_contract():
+    with pytest.raises(ValueError, match="négatifs"):
+        sim.calculer_exposition_brute_motorisee(
+            pd.DataFrame({"residences_principales_avec_voiture": [-1]}), _scenario()
+        )
+    with pytest.raises(ValueError, match="absente"):
+        sim.calculer_exposition_brute_motorisee(pd.DataFrame({"autre": [1]}), _scenario())

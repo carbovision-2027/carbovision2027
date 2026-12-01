@@ -54,16 +54,18 @@ def test_national_crisis_scenario_reaches_copilot_and_pdf_report():
         budget_eur=100_000_000, plafond_eur_par_resident=100,
         part_max_budget=0.05, plancher_eur=0,
     )
+    burden_proxy = simulation.calculer_exposition_brute_motorisee(candidates, scenario)
     allocation = opt.comparer_allocations(
-        candidates, controls, candidates[opt.SCORE_PERSONNALISE]
+        candidates, controls, candidates[opt.SCORE_PERSONNALISE], burden_proxy_eur=burden_proxy
     )
+    assert allocation["objectif_type"] == "benefice_pondere_exposition_proxy"
     assert allocation["controle_budget_ok"]
     assert allocation["controle_plafonds_ok"]
     assert allocation["controle_reconciliation_ok"]
     assert allocation["alloue_eur"] + allocation["reste_eur"] == controls.budget_eur
     sensitivity = opt.sensibilite_ponderations(
         candidates, controls, {key: value / sum(weights.values()) for key, value in weights.items()},
-        allocation, variation=0.2,
+        allocation, variation=0.2, burden_proxy_eur=burden_proxy,
     )
     optimized = allocation["comparaison"].set_index("strategie").loc["optimisee"]
     allocation_result = {
@@ -75,6 +77,8 @@ def test_national_crisis_scenario_reaches_copilot_and_pdf_report():
         "part_max_observee": float(optimized["part_max_budget_observee"]),
         "gini": float(allocation["gini_enveloppes_communales"]),
         "capacite_totale_eur": float(allocation["capacite_totale_eur"]),
+        "objectif_type": allocation["objectif_type"],
+        "exposition_brute_modelee_eur_total": float(burden_proxy.sum()),
         "strategies": allocation["comparaison"].to_dict(orient="records"),
         "sensitivity": sensitivity.to_dict(orient="records"),
     }
@@ -102,7 +106,8 @@ def test_national_crisis_scenario_reaches_copilot_and_pdf_report():
     assert assistant_reply["result"]["calculation"]["gross_period_eur"] == scenario_result["gross_period_eur"]
     assert allocation_reply["tool"] == "allocation_summary"
     assert allocation_reply["result"]["sensitivity"]
-    assert "ni décompte de bénéficiaires" in allocation_reply["message"]
+    assert "exposition_i" in allocation_reply["message"]
+    assert "nombre de ménages éligibles" in allocation_reply["message"]
 
     report = pdf_report.generer_rapport_decision(context)
     assert report.startswith(b"%PDF-")

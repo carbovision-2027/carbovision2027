@@ -1,8 +1,8 @@
 """Deterministic territorial allocation scenarios (not beneficiary assignment).
 
-The model allocates hypothetical euro envelopes across communes. It has no
-commune-level eligible-household counts or observed aid outcomes, so its output
-is a priority-weighted allocation scenario, not estimated burden reduction.
+The model allocates hypothetical euro envelopes across communes. Its optional
+exposure mode caps envelopes at a clearly labeled gross-burden proxy; it does not
+estimate eligible households or observed aid outcomes.
 """
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ POIDS_VULNERABILITE_BASE = {
     "part_voiture_travail": 1.0,
 }
 MODELE_VERSION = "allocation-territoriale-waterfill-log-v1"
+MODELE_EXPOSITION_VERSION = "allocation-priorite-lineaire-exposition-v1"
 TOLERANCE_EUR = 0.01
 
 
@@ -44,6 +45,7 @@ class AllocationControls:
     plafond_eur_par_resident: float
     part_max_budget: float
     plancher_eur: float = 0.0
+    part_max_budget_region: float = 1.0
 
 
 def _validate_controls(controls: AllocationControls) -> None:
@@ -57,6 +59,8 @@ def _validate_controls(controls: AllocationControls) -> None:
         raise ValueError("Les paramètres budgétaires doivent être finis.")
     if controls.budget_eur < 0 or controls.plafond_eur_par_resident < 0 or controls.plancher_eur < 0:
         raise ValueError("Le budget, le plafond et le plancher doivent être positifs ou nuls.")
+    if not 0 <= controls.part_max_budget_region <= 1:
+        raise ValueError("La part maximale par région doit etre comprise entre 0 et 1.")
     if not 0 <= controls.part_max_budget <= 1:
         raise ValueError("La part maximale par commune doit être comprise entre 0 et 1.")
 
@@ -247,6 +251,259 @@ def _weighted_log_allocation(priorities: list[float], capacities: list[int], flo
     return _round_solution(values, floors, capacities, target_cents, codes)
 
 
+def _linear_priority_allocation(priorities: list[float], capacities: list[int], floors: list[int],
+                                budget_cents: int, codes: list[str]) -> list[int]:
+    """Maximize Σ priorityᵢ × allocationᵢ in cents.
+
+    Higher-priority communes are filled first up to their exposure/capacity cap.
+    Equal-priority ties are spread as evenly as possible for a deterministic
+    lexicographic fairness tie-break. Zero-priority capacity is left unspent.
+    """
+    allocated = floors.copy()
+    remaining = budget_cents - sum(allocated)
+    if remaining < 0:
+        raise AllocationInfeasibleError("Les planchers dépassent le budget disponible.")
+    by_priority: dict[float, list[int]] = {}
+    for i, priority in enumerate(priorities):
+        if priority > 0 and capacities[i] > allocated[i]:
+            by_priority.setdefault(float(priority), []).append(i)
+
+    for priority in sorted(by_priority, reverse=True):
+        if remaining <= 0:
+            break
+        indices = by_priority[priority]
+        group_capacities = [capacities[i] for i in indices]
+        group_floors = [allocated[i] for i in indices]
+        group_codes = [codes[i] for i in indices]
+        extra_capacity = sum(cap - floor for cap, floor in zip(group_capacities, group_floors))
+        group_spend = min(remaining, extra_capacity)
+        group_solution = _equal_amounts(
+            group_capacities, group_floors, sum(group_floors) + group_spend, group_codes
+        )
+        for i, amount in zip(indices, group_solution):
+            allocated[i] = amount
+        remaining -= group_spend
+    return allocated
+
+
+def _region_indices(regions: list[str]) -> dict[str, list[int]]:
+    grouped: dict[str, list[int]] = {}
+    for index, region in enumerate(regions):
+        grouped.setdefault(str(region), []).append(index)
+    return grouped
+
+
+def _round_region_values(values: np.ndarray, floors: list[int], capacities: list[int],
+                         target_cents: int, regions: list[str], region_caps: dict[str, int],
+                         codes: list[str]) -> list[int]:
+    """Reconcile a continuous solution to cents while retaining commune and region caps."""
+    rounded = [min(capacities[i], max(floors[i], int(math.floor(float(value) + 1e-7))))
+               for i, value in enumerate(values)]
+    groups = _region_indices(regions)
+    region_totals = {region: sum(rounded[i] for i in indices)
+                     for region, indices in groups.items()}
+    fractions = [float(values[i]) - math.floor(float(values[i])) for i in range(len(values))]
+    remainder = int(target_cents) - sum(rounded)
+    if remainder > 0:
+        order = sorted(range(len(values)), key=lambda i: (-fractions[i], regions[i], codes[i]))
+        while remainder > 0:
+            advanced = False
+            for index in order:
+                region = regions[index]
+                if rounded[index] < capacities[index] and region_totals[region] < region_caps[region]:
+                    rounded[index] += 1
+                    region_totals[region] += 1
+                    remainder -= 1
+                    advanced = True
+                    if remainder == 0:
+                        break
+            if not advanced:
+                raise RuntimeError("Cent reconciliation would exceed a regional cap.")
+    elif remainder < 0:
+        order = sorted(range(len(values)), key=lambda i: (fractions[i], regions[i], codes[i]))
+        while remainder < 0:
+            advanced = False
+            for index in order:
+                if rounded[index] > floors[index]:
+                    rounded[index] -= 1
+                    remainder += 1
+                    advanced = True
+                    if remainder == 0:
+                        break
+            if not advanced:
+                raise RuntimeError("Cent reconciliation would violate a territorial floor.")
+    return rounded
+
+
+def _equal_values_at_level(capacities: np.ndarray, floors: np.ndarray, level: float) -> np.ndarray:
+    return np.maximum(floors, np.minimum(capacities, level))
+
+
+def _regional_equal_allocation(capacities: list[int], floors: list[int], target_cents: int,
+                               regions: list[str], region_caps: dict[str, int],
+                               codes: list[str]) -> list[int]:
+    """Equalize envelope amounts subject to commune floors/caps and regional ceilings."""
+    caps = np.asarray(capacities, dtype=float)
+    lower = np.asarray(floors, dtype=float)
+    groups = _region_indices(regions)
+    floor_total = sum(floors)
+    if target_cents < floor_total:
+        raise AllocationInfeasibleError("Territorial floors exceed the available budget.")
+
+    def values_at(level: float) -> np.ndarray:
+        values = _equal_values_at_level(caps, lower, level)
+        for region, indices_list in groups.items():
+            indices = np.asarray(indices_list, dtype=int)
+            if float(values[indices].sum()) <= region_caps[region]:
+                continue
+            low, high = 0.0, float(caps[indices].max(initial=0.0))
+            for _ in range(100):
+                mid = (low + high) / 2.0
+                local = _equal_values_at_level(caps[indices], lower[indices], mid)
+                if float(local.sum()) > region_caps[region]:
+                    high = mid
+                else:
+                    low = mid
+            values[indices] = _equal_values_at_level(caps[indices], lower[indices], (low + high) / 2.0)
+        return values
+
+    if target_cents == floor_total:
+        return floors.copy()
+    low, high = 0.0, float(max(capacities, default=0))
+    for _ in range(120):
+        mid = (low + high) / 2.0
+        if float(values_at(mid).sum()) < target_cents:
+            low = mid
+        else:
+            high = mid
+    values = values_at((low + high) / 2.0)
+    return _round_region_values(values, floors, capacities, target_cents, regions, region_caps, codes)
+
+
+def _log_values_at_multiplier(priorities: np.ndarray, capacities: np.ndarray,
+                              floors: np.ndarray, multiplier: float) -> np.ndarray:
+    positive = priorities > 0
+    if multiplier <= 0:
+        return np.where(positive, capacities, floors)
+    raw = capacities * (priorities / multiplier - 1.0)
+    return np.maximum(floors, np.minimum(capacities, np.where(positive, raw, floors)))
+
+
+def _regional_log_values_at_multiplier(priorities: np.ndarray, capacities: np.ndarray,
+                                       floors: np.ndarray, regions: list[str],
+                                       region_caps: dict[str, int], multiplier: float) -> np.ndarray:
+    values = _log_values_at_multiplier(priorities, capacities, floors, multiplier)
+    for region, indices_list in _region_indices(regions).items():
+        indices = np.asarray(indices_list, dtype=int)
+        if float(values[indices].sum()) <= region_caps[region] + 1e-8:
+            continue
+        local_priorities = priorities[indices]
+        low = multiplier
+        high = max(float(local_priorities.max(initial=0.0)), low)
+        for _ in range(120):
+            mid = (low + high) / 2.0
+            local = _log_values_at_multiplier(local_priorities, capacities[indices], floors[indices], mid)
+            if float(local.sum()) > region_caps[region]:
+                low = mid
+            else:
+                high = mid
+        values[indices] = _log_values_at_multiplier(
+            local_priorities, capacities[indices], floors[indices], (low + high) / 2.0
+        )
+    return values
+
+
+def _regional_log_allocation(priorities: list[float], capacities: list[int], floors: list[int],
+                             target_cents: int, regions: list[str], region_caps: dict[str, int],
+                             codes: list[str]) -> list[int]:
+    """KKT water filling with a regional budget ceiling and equal zero-priority tie-break."""
+    p = np.asarray(priorities, dtype=float)
+    caps = np.asarray(capacities, dtype=float)
+    lower = np.asarray(floors, dtype=float)
+    floor_total = sum(floors)
+    if target_cents == floor_total:
+        return floors.copy()
+
+    max_positive = _regional_log_values_at_multiplier(p, caps, lower, regions, region_caps, 0.0)
+    positive_target = min(target_cents, int(round(float(max_positive.sum()))))
+    if positive_target == floor_total:
+        allocated = floors.copy()
+    else:
+        low, high = 0.0, float(p.max(initial=0.0))
+        for _ in range(120):
+            mid = (low + high) / 2.0
+            current = _regional_log_values_at_multiplier(p, caps, lower, regions, region_caps, mid)
+            if float(current.sum()) > positive_target:
+                low = mid
+            else:
+                high = mid
+        values = _regional_log_values_at_multiplier(
+            p, caps, lower, regions, region_caps, (low + high) / 2.0
+        )
+        allocated = _round_region_values(values, floors, capacities, positive_target,
+                                         regions, region_caps, codes)
+
+    remaining = target_cents - sum(allocated)
+    zero_indices = [i for i, priority in enumerate(priorities) if priority <= 0]
+    if remaining > 0:
+        zero_regions = [regions[i] for i in zero_indices]
+        zero_codes = [codes[i] for i in zero_indices]
+        zero_capacities = [capacities[i] for i in zero_indices]
+        zero_floors = [allocated[i] for i in zero_indices]
+        zero_region_caps = {
+            region: region_caps[region] - sum(
+                allocated[i] for i, code in enumerate(regions)
+                if code == region and priorities[i] > 0
+            )
+            for region in set(zero_regions)
+        }
+        zero_allocations = _regional_equal_allocation(
+            zero_capacities, zero_floors, sum(zero_floors) + remaining,
+            zero_regions, zero_region_caps, zero_codes,
+        )
+        for index, value in zip(zero_indices, zero_allocations):
+            allocated[index] = value
+    return allocated
+
+
+def _regional_linear_priority_allocation(priorities: list[float], capacities: list[int],
+                                         floors: list[int], target_cents: int,
+                                         regions: list[str], region_caps: dict[str, int],
+                                         codes: list[str]) -> list[int]:
+    """Maximize linear weighted coverage with ceilings and equal-priority regional ties."""
+    allocated = floors.copy()
+    remaining = max(0, target_cents - sum(allocated))
+    by_priority: dict[float, list[int]] = {}
+    for index, priority in enumerate(priorities):
+        if priority > 0 and capacities[index] > allocated[index]:
+            by_priority.setdefault(float(priority), []).append(index)
+
+    for priority in sorted(by_priority, reverse=True):
+        if remaining <= 0:
+            break
+        indices = by_priority[priority]
+        regional_remaining = {
+            region: max(0, cap - sum(allocated[i] for i, code in enumerate(regions) if code == region))
+            for region, cap in region_caps.items()
+        }
+        tier_regions = [regions[i] for i in indices]
+        tier_capacities = [capacities[i] - allocated[i] for i in indices]
+        feasible = sum(min(
+            sum(tier_capacities[j] for j, code in enumerate(tier_regions) if code == region),
+            regional_remaining[region],
+        ) for region in set(tier_regions))
+        tier_spend = min(remaining, feasible)
+        tier_region_caps = {region: regional_remaining[region] for region in set(tier_regions)}
+        additions = _regional_equal_allocation(
+            tier_capacities, [0] * len(indices), tier_spend, tier_regions,
+            tier_region_caps, [codes[i] for i in indices],
+        )
+        for index, amount in zip(indices, additions):
+            allocated[index] += amount
+        remaining -= tier_spend
+    return allocated
+
+
 def _check_solution(allocations: list[int], capacities: list[int], floors: list[int],
                     budget_cents: int) -> None:
     if any(value < floors[i] for i, value in enumerate(allocations)):
@@ -266,11 +523,14 @@ def _gini(values: np.ndarray) -> float:
 
 
 def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
-                         priorities_personnalisees: pd.Series) -> dict[str, object]:
+                         priorities_personnalisees: pd.Series,
+                         burden_proxy_eur: pd.Series | None = None) -> dict[str, object]:
     """Compare five strategies under identical candidate set and constraints.
 
-    All strategy outputs are annual territorial envelopes. `score_objectif_pct`
-    evaluates every strategy using the same user-weighted concave objective.
+    All strategy outputs are territorial envelopes on the selected scenario horizon. With `burden_proxy_eur`, the
+    optimized objective is max Σ priorityᵢ × min(allocationᵢ, burden_proxyᵢ),
+    under identical population, budget-share, burden, and floor caps. This is a
+    modeled weighted-envelope proxy, not measured household relief.
     """
     _validate_controls(controls)
     required = {"code_insee", "nom_commune", "population", SCORE_REVENUS,
@@ -294,6 +554,19 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
         pd.to_numeric(priorities_personnalisees, errors="coerce").to_numpy(dtype=float),
     ))
     d[SCORE_PERSONNALISE] = d["code_insee"].astype(str).map(custom_by_code)
+    if burden_proxy_eur is not None:
+        if len(burden_proxy_eur) != len(candidates):
+            raise ValueError("Le nombre de valeurs d’exposition ne correspond pas aux communes candidates.")
+        exposure_by_code = dict(zip(
+            candidates["code_insee"].astype(str),
+            pd.to_numeric(burden_proxy_eur, errors="coerce").to_numpy(dtype=float),
+        ))
+        d["exposition_brute_modelee_eur"] = d["code_insee"].astype(str).map(exposure_by_code)
+        exposure = d["exposition_brute_modelee_eur"].to_numpy(dtype=float)
+        if not np.isfinite(exposure).all() or (exposure < 0).any():
+            raise ValueError("Chaque commune candidate doit avoir une exposition finie et positive ou nulle.")
+    else:
+        d["exposition_brute_modelee_eur"] = np.nan
     populations = pd.to_numeric(d["population"], errors="coerce").to_numpy(dtype=float)
     if (not np.isfinite(populations).all()) or (populations <= 0).any():
         raise ValueError("Les populations candidates doivent être finies et strictement positives.")
@@ -307,15 +580,38 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
 
     budget_cents = _cents_round(controls.budget_eur)
     max_share_cents = _cents_floor(controls.budget_eur * controls.part_max_budget)
-    capacities = [min(_cents_floor(pop * controls.plafond_eur_par_resident), max_share_cents)
-                  for pop in populations]
+    population_capacities = [min(_cents_floor(pop * controls.plafond_eur_par_resident), max_share_cents)
+                             for pop in populations]
+    capacities = population_capacities.copy()
+    if burden_proxy_eur is not None:
+        exposures = d["exposition_brute_modelee_eur"].to_numpy(dtype=float)
+        capacities = [min(capacity, _cents_floor(exposure))
+                      for capacity, exposure in zip(capacities, exposures)]
     floors = [_cents_ceil(controls.plancher_eur)] * len(d)
     total_floor = sum(floors)
-    target_cents = min(budget_cents, sum(capacities))
+    has_region_codes = "code_region" in d and d["code_region"].notna().all()
+    if has_region_codes:
+        raw_regions = d["code_region"].astype(str).str.strip()
+        has_region_codes = raw_regions.ne("").all()
+    if controls.part_max_budget_region < 1 and not has_region_codes:
+        raise ValueError("Un code région complet est requis pour activer le plafond regional.")
+    regions = (raw_regions.str.zfill(2).tolist() if has_region_codes else ["__ensemble__"] * len(d))
+    regional_budget_ceiling = _cents_floor(controls.budget_eur * controls.part_max_budget_region)
+    regional_caps = {
+        region: min(sum(capacities[i] for i in indices), regional_budget_ceiling)
+        for region, indices in _region_indices(regions).items()
+    }
+    if controls.part_max_budget_region < 1:
+        for region, indices in _region_indices(regions).items():
+            if sum(floors[i] for i in indices) > regional_caps[region]:
+                raise AllocationInfeasibleError(
+                    f"The commune floors in region {region} exceed its regional budget cap."
+                )
+    target_cents = min(budget_cents, sum(capacities), sum(regional_caps.values()))
 
     if any(floors[i] > capacities[i] for i in range(len(d))):
         raise AllocationInfeasibleError(
-            "Le plancher par commune dépasse au moins un plafond (population ou part maximale du budget)."
+            "Le plancher par commune dépasse au moins un plafond (population, part maximale du budget ou exposition)."
         )
     if total_floor > budget_cents:
         raise AllocationInfeasibleError(
@@ -333,16 +629,63 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
         "optimisee": d[SCORE_PERSONNALISE].tolist(),
     }
     solutions: dict[str, list[int]] = {}
-    solutions["uniforme"] = _equal_amounts(capacities, floors, target_cents, codes)
-    for name, values in strategy_priorities.items():
-        solutions[name] = _weighted_log_allocation(values, capacities, floors, target_cents, codes)
+    regional_constraint_active = controls.part_max_budget_region < 1
+    if regional_constraint_active:
+        solutions["uniforme"] = _regional_equal_allocation(
+            capacities, floors, target_cents, regions, regional_caps, codes
+        )
+        for name, values in strategy_priorities.items():
+            solutions[name] = _regional_log_allocation(
+                values, capacities, floors, target_cents, regions, regional_caps, codes
+            )
+        if burden_proxy_eur is not None:
+            solutions["optimisee"] = _regional_linear_priority_allocation(
+                d[SCORE_PERSONNALISE].tolist(), capacities, floors, target_cents,
+                regions, regional_caps, codes,
+            )
+    else:
+        solutions["uniforme"] = _equal_amounts(capacities, floors, target_cents, codes)
+        for name, values in strategy_priorities.items():
+            solutions[name] = _weighted_log_allocation(values, capacities, floors, target_cents, codes)
+        if burden_proxy_eur is not None:
+            solutions["optimisee"] = _linear_priority_allocation(
+                d[SCORE_PERSONNALISE].tolist(), capacities, floors, budget_cents, codes
+            )
     for allocation in solutions.values():
         _check_solution(allocation, capacities, floors, budget_cents)
+        for region, indices in _region_indices(regions).items():
+            if sum(allocation[i] for i in indices) > regional_caps[region]:
+                raise RuntimeError("La solution viole le plafond budgetaire regional.")
 
     cap_eur = np.asarray(capacities, dtype=float) / 100.0
+    population_cap_eur = np.asarray(population_capacities, dtype=float) / 100.0
     custom = d[SCORE_PERSONNALISE].to_numpy(dtype=float)
-    maximum_objective = float(np.sum(custom * cap_eur * math.log(2.0)))
+    if burden_proxy_eur is not None:
+        theoretical_solution = (
+            _regional_linear_priority_allocation(custom.tolist(), capacities, floors, target_cents,
+                                                  regions, regional_caps, codes)
+            if regional_constraint_active else
+            _linear_priority_allocation(custom.tolist(), capacities, floors, budget_cents, codes)
+        )
+        maximum_objective = float(np.dot(custom, np.asarray(theoretical_solution, dtype=float) / 100.0))
+        objective_type = "benefice_pondere_exposition_proxy"
+    else:
+        if regional_constraint_active:
+            theoretical_solution = solutions["optimisee"]
+            theoretical_eur = np.asarray(theoretical_solution, dtype=float) / 100.0
+            maximum_objective = float(np.sum(
+                custom * cap_eur * np.log1p(np.divide(
+                    theoretical_eur, cap_eur, out=np.zeros_like(theoretical_eur), where=cap_eur > 0
+                ))
+            ))
+        else:
+            maximum_objective = float(np.sum(custom * cap_eur * math.log(2.0)))
+        objective_type = "utilite_concave_priorite"
     detail = d[["code_insee", "nom_commune", "population", *priority_cols]].copy()
+    if has_region_codes:
+        detail["code_region"] = regions
+    detail["capacite_population_budget_eur"] = population_cap_eur
+    detail["exposition_brute_modelee_eur"] = d["exposition_brute_modelee_eur"].to_numpy(dtype=float)
     detail["plafond_territorial_eur"] = cap_eur
     objective_rows = []
     allocation_cols = {
@@ -355,7 +698,10 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
     for strategy, cents in solutions.items():
         allocated_eur = np.asarray(cents, dtype=float) / 100.0
         detail[allocation_cols[strategy]] = allocated_eur
-        if maximum_objective > 0:
+        if burden_proxy_eur is not None:
+            objective_value = float(np.dot(custom, allocated_eur))
+            objective_share = objective_value / maximum_objective if maximum_objective > 0 else 0.0
+        elif maximum_objective > 0:
             objective_value = float(np.sum(
                 custom * cap_eur * np.log1p(np.divide(
                     allocated_eur, cap_eur, out=np.zeros_like(allocated_eur), where=cap_eur > 0
@@ -367,6 +713,9 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
             objective_share = 0.0
         spent_cents = sum(cents)
         funded = allocated_eur > 0
+        region_spends = [sum(cents[i] for i in indices) for indices in _region_indices(regions).values()]
+        regional_max_share = (max(region_spends, default=0) / budget_cents
+                              if budget_cents > 0 else 0.0)
         objective_rows.append({
             "strategie": strategy,
             "allocation_eur": spent_cents / 100.0,
@@ -377,6 +726,7 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
             "gini_enveloppes_communales": _gini(allocated_eur),
             "part_max_budget_observee": (float(allocated_eur.max() / (budget_cents / 100.0))
                                            if budget_cents > 0 else 0.0),
+            "part_region_max_budget_observee": regional_max_share,
             "utilite_modelee": objective_value,
         })
 
@@ -389,22 +739,46 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
     )
     summary = pd.DataFrame(objective_rows)
     solution = solutions["optimisee"]
+    regional_rows = []
+    if has_region_codes:
+        for region, indices in sorted(_region_indices(regions).items()):
+            allocated_region = sum(solution[i] for i in indices)
+            regional_rows.append({
+                "code_region": region,
+                "communes_candidates": len(indices),
+                "population_reference": float(populations[indices].sum()),
+                "capacite_communes_eur": sum(capacities[i] for i in indices) / 100.0,
+                "plafond_region_eur": regional_caps[region] / 100.0,
+                "enveloppe_optimisee_eur": allocated_region / 100.0,
+                "part_budget_pct": (allocated_region / budget_cents * 100.0 if budget_cents else 0.0),
+                "plafond_actif": regional_constraint_active,
+                "respect_plafond": allocated_region <= regional_caps[region],
+            })
+    regional_detail = pd.DataFrame(regional_rows)
     spent_cents = sum(solution)
     unused_cents = budget_cents - spent_cents
     return {
         "status": "optimal",
-        "modele": MODELE_VERSION,
+        "modele": MODELE_EXPOSITION_VERSION if burden_proxy_eur is not None else MODELE_VERSION,
+        "objectif_type": objective_type,
         "detail": detail,
         "comparaison": summary,
+        "regional_detail": regional_detail,
+        "part_max_budget_region": controls.part_max_budget_region,
         "budget_eur": budget_cents / 100.0,
         "alloue_eur": spent_cents / 100.0,
         "reste_eur": (budget_cents - spent_cents) / 100.0,
         "capacite_totale_eur": sum(capacities) / 100.0,
+        "capacite_regionale_totale_eur": sum(regional_caps.values()) / 100.0,
         "utilite_modelee": float(summary.loc[summary["strategie"] == "optimisee", "utilite_modelee"].iloc[0]),
         "utilite_max_theorique": maximum_objective,
         "controle_budget_ok": spent_cents <= budget_cents,
         "controle_plafonds_ok": all(solution[i] <= capacities[i] for i in range(len(solution))),
         "controle_planchers_ok": all(solution[i] >= floors[i] for i in range(len(solution))),
+        "controle_regions_ok": all(
+            sum(solution[i] for i in indices) <= regional_caps[region]
+            for region, indices in _region_indices(regions).items()
+        ),
         "controle_reconciliation_ok": spent_cents + unused_cents == budget_cents,
         "gini_enveloppes_communales": _gini(np.asarray(solution, dtype=float) / 100.0),
     }
@@ -412,7 +786,8 @@ def comparer_allocations(candidates: pd.DataFrame, controls: AllocationControls,
 
 def sensibilite_ponderations(candidates: pd.DataFrame, controls: AllocationControls,
                              poids_base: dict[str, float], resultat_base: dict[str, object],
-                             variation: float = 0.2) -> pd.DataFrame:
+                             variation: float = 0.2,
+                             burden_proxy_eur: pd.Series | None = None) -> pd.DataFrame:
     """Vary each positive weight ±20%, fixing candidates and min-max bounds."""
     if not math.isfinite(variation) or not 0 < variation < 1:
         raise ValueError("La variation relative doit être comprise entre 0 et 1.")
@@ -425,7 +800,7 @@ def sensibilite_ponderations(candidates: pd.DataFrame, controls: AllocationContr
             weights = dict(poids_base)
             weights[indicator] = value * factor
             priority = recombiner_priorites(candidates, weights)
-            alternative = comparer_allocations(candidates, controls, priority)
+            alternative = comparer_allocations(candidates, controls, priority, burden_proxy_eur)
             allocation = alternative["detail"].set_index("code_insee")["allocation_optimisee_eur"]
             allocation = allocation.reindex(base.index).fillna(0.0)
             changes = (allocation - base).abs()

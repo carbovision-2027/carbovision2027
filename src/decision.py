@@ -30,6 +30,11 @@ def preparer_candidats(communes: pd.DataFrame, geojson_communes: dict | None,
         raise ValueError("Le nombre maximal de communes doit être compris entre 1 et 200.")
 
     data = communes.copy()
+    if geojson_communes is not None:
+        data["code_insee"] = data["code_insee"].astype(str)
+        lookup = code_region_par_commune(geojson_communes)
+        if not lookup.empty:
+            data = data.merge(lookup, on="code_insee", how="left", validate="one_to_one")
     if geographic_scope == "Département":
         if "code_departement" not in data:
             raise ValueError("Le code départemental n'est pas disponible dans les communes.")
@@ -37,8 +42,8 @@ def preparer_candidats(communes: pd.DataFrame, geojson_communes: dict | None,
     elif geographic_scope == "Région":
         if geojson_communes is None:
             raise ValueError("Les contours communaux sont requis pour sélectionner une région.")
-        lookup = code_region_par_commune(geojson_communes)
-        data = data.merge(lookup, on="code_insee", how="left", validate="one_to_one")
+        if "code_region" not in data:
+            raise ValueError("Les codes regionaux communaux ne sont pas disponibles.")
         data = data[data["code_region"].astype(str).str.zfill(2).eq(str(geographic_code).zfill(2))]
 
     data["population"] = pd.to_numeric(data["population"], errors="coerce")

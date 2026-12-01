@@ -111,7 +111,7 @@ def telecharger_csv(df: pd.DataFrame, nom_fichier: str, libelle: str = "Téléch
                     cle: str | None = None) -> None:
     st.download_button(libelle, df.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
                        file_name=nom_fichier, mime="text/csv", icon=":material/download:",
-                       key=cle or nom_fichier)
+                       key=cle or nom_fichier, on_click="ignore")
 
 
 def note(texte: str) -> None:

@@ -1,53 +1,40 @@
-name: Importer les sources officielles CARBOVISION
+name: Vérifier les sources officielles CARBOVISION
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - scripts/import_datasets.py
-      - .github/workflows/import-official-datasets.yml
+  schedule:
+    - cron: '17 6 * * 1'
 
 permissions:
-  contents: write
+  contents: read
+  artifact-metadata: write
+
+concurrency:
+  group: official-dataset-refresh
+  cancel-in-progress: false
 
 jobs:
-  prepare:
+  validate-staged-sources:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.11'
-      - name: Installer les dépendances
-        run: python -m pip install pandas requests pytest
-      - name: Importer INSEE, Etalab et prix-carburants
-        run: python scripts/import_datasets.py --sources communes revenus mobilite historique
-      - name: Valider les fichiers générés
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          import pandas as pd
-          base = Path("dataset")
-          for sub in ("insee/communes_revenus.csv",
-                      "insee/communes_mobilite.csv",
-                      "historique/prix_historique.csv"):
-              path = base / sub
-              assert path.exists() and path.stat().st_size > 1000, sub
-              df = pd.read_csv(path, sep=";", decimal=",", dtype=str)
-              assert len(df) > 1000, sub
-              print(sub, len(df), "enregistrements")
-          geom = json.loads((base / "insee/communes.geojson").read_text())
-          assert len(geom["features"]) > 30000
-          PY
-      - name: Versionner seulement les fichiers publics préparés
-        run: |
-          git config user.name "carbovision-data-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dataset/insee/communes_revenus.csv dataset/insee/communes_mobilite.csv dataset/insee/communes.geojson dataset/historique/prix_historique.csv
-          git diff --cached --quiet && exit 0
-          git commit -m "data: integrate official datasets for CARBOVISION 2027"
-          git pull --rebase origin main
-          git push
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Installer les dépendances d'import
+        run: python -m pip install pandas requests
+      - name: Télécharger, valider et préparer le staging sans adoption
+        run: >-
+          python scripts/import_datasets.py --dry-run
+          --sources communes regions revenus mobilite motorisation historique
+          --staging-output output/refreshed-dataset
+      - name: Publier le lot comme artefact de revue
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: official-dataset-refresh-${{ github.run_id }}
+          path: output/refreshed-dataset/
+          if-no-files-found: error
+          retention-days: 7
